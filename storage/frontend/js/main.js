@@ -1,6 +1,6 @@
 import { getStoredTheme, applyTheme } from "./theme.js";
-import { handleAuthentikCallback, warmGroupRoleMap } from "./auth.js";
-import { startRouter } from "./router.js";
+import { handleAuthentikCallback, warmGroupRoleMap, getCurrentUserInfo } from "./auth.js";
+import { startRouter, refreshCurrentRoute } from "./router.js";
 import { showToast } from "./toast.js";
 import { t, applyStaticTranslations } from "./i18n.js";
 import { initInstallPrompt } from "./installPrompt.js";
@@ -38,12 +38,19 @@ async function boot() {
 
   // Deliberately NOT awaited — an unreachable auth service must not
   // delay the first render (same reasoning as the rest of this file's
-  // network calls, see fetchWithTimeout's own comment in auth.js). The
-  // role mapping it warms self-corrects within this page load once it
-  // resolves; the brief window before then only matters for role-gated
-  // UI a user couldn't reach this fast anyway (e.g. the /admin route,
-  // which needs at least one more navigation to get to).
-  warmGroupRoleMap();
+  // network calls, see fetchWithTimeout's own comment in auth.js). But
+  // the very first page (Overview) IS role-gated: it hides the add-item
+  // FAB and select toggle for a viewer, and Rooms hides its add form the
+  // same way. If the admin has renamed the Authentik groups, that first
+  // render computes the role from the stale default group names, wrongly
+  // lands on "viewer", and the add button only appeared after switching
+  // tabs (i.e. after a re-render with the now-warm mapping). So once the
+  // real mapping arrives, re-render the current page if — and only if —
+  // it actually changed the role the first render was gated on.
+  const roleBefore = getCurrentUserInfo()?.role;
+  warmGroupRoleMap().then(() => {
+    if (getCurrentUserInfo()?.role !== roleBefore) refreshCurrentRoute();
+  });
   initInstallPrompt();
   startRouter();
 }

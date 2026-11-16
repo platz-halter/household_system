@@ -108,6 +108,16 @@ function onDocumentClick(event) {
   navigate(target);
 }
 
+/**
+ * Re-renders whatever route is currently showing, without touching the
+ * URL or history. For state that changes underneath an already-rendered
+ * page (e.g. warmGroupRoleMap() resolving with the real group names after
+ * the first render already gated UI on the default ones).
+ */
+export function refreshCurrentRoute() {
+  handleRoute();
+}
+
 export function startRouter() {
   window.addEventListener("popstate", handleRoute);
   document.addEventListener("click", onDocumentClick);
