@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import and_, delete, func, insert, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -38,6 +38,7 @@ from household_service.models import (
     TaskChainLink,
     TodoItem,
     TodoStatus,
+    nfc_tag_tasks,
     task_pinned_users,
 )
 from household_service.schemas import (
@@ -3648,33 +3649,94 @@ class NfcCompletion:
     duplicate: bool = False
 
 
-async def list_nfc_tags(db: AsyncSession, task_id: int) -> list[NfcTag]:
-    result = await db.execute(
-        select(NfcTag).where(NfcTag.task_id == task_id).order_by(NfcTag.id)
-    )
+# Upper bound on how many tasks one tag offers — the tap screen lists
+# them all, and a tag is a spot in the home ("Laundry"), not a catalog.
+NFC_TAG_MAX_TASKS = 20
+
+
+def _nfc_tag_query():
+    return select(NfcTag).options(selectinload(NfcTag.tasks))
+
+
+async def list_nfc_tags(db: AsyncSession) -> list[NfcTag]:
+    result = await db.execute(_nfc_tag_query().order_by(NfcTag.id))
     return list(result.scalars().all())
 
 
 async def get_nfc_tag(db: AsyncSession, tag_id: int) -> NfcTag | None:
-    return await db.get(NfcTag, tag_id)
-
-
-async def get_nfc_tag_by_code(db: AsyncSession, code: str) -> NfcTag | None:
-    result = await db.execute(
-        select(NfcTag).options(selectinload(NfcTag.task)).where(NfcTag.code == code)
-    )
+    result = await db.execute(_nfc_tag_query().where(NfcTag.id == tag_id))
     return result.scalar_one_or_none()
 
 
-async def create_nfc_tag(db: AsyncSession, task: Task, label: str | None) -> NfcTag:
+async def get_nfc_tag_by_code(db: AsyncSession, code: str) -> NfcTag | None:
+    result = await db.execute(_nfc_tag_query().where(NfcTag.code == code))
+    return result.scalar_one_or_none()
+
+
+async def _resolve_nfc_task_ids(db: AsyncSession, task_ids: list[int]) -> list[int]:
+    """Order-preserving dedupe, then every id must be a real task."""
+    ids = list(dict.fromkeys(task_ids))
+    if not ids:
+        raise ValueError("A tag needs at least one task")
+    if len(ids) > NFC_TAG_MAX_TASKS:
+        raise ValueError(f"A tag can offer at most {NFC_TAG_MAX_TASKS} tasks")
+    found = set(
+        (await db.execute(select(Task.id).where(Task.id.in_(ids)))).scalars().all()
+    )
+    missing = [i for i in ids if i not in found]
+    if missing:
+        raise ValueError(f"Unknown task id(s): {', '.join(map(str, missing))}")
+    return ids
+
+
+async def _set_nfc_tag_tasks(db: AsyncSession, tag_id: int, task_ids: list[int]):
+    # Replace wholesale: delete + insert, so a reorder or re-add of the
+    # same task can't trip the composite primary key mid-flush.
+    await db.execute(delete(nfc_tag_tasks).where(nfc_tag_tasks.c.tag_id == tag_id))
+    await db.execute(
+        insert(nfc_tag_tasks),
+        [
+            {"tag_id": tag_id, "task_id": task_id, "position": i}
+            for i, task_id in enumerate(task_ids)
+        ],
+    )
+
+
+async def create_nfc_tag(db: AsyncSession, label: str, task_ids: list[int]) -> NfcTag:
+    ids = await _resolve_nfc_task_ids(db, task_ids)
     # 9 random bytes -> 12 URL-safe chars: short enough to keep the tag's
     # URL record small (cheap NTAG213 stickers hold ~137 bytes), far too
     # many to guess.
-    tag = NfcTag(code=secrets.token_urlsafe(9), task_id=task.id, label=label)
+    tag = NfcTag(code=secrets.token_urlsafe(9), label=label)
     db.add(tag)
+    await db.flush()
+    tag_id = tag.id
+    await _set_nfc_tag_tasks(db, tag_id, ids)
     await db.commit()
-    await db.refresh(tag)
-    return tag
+    # The link rows went in through Core, behind the ORM's back — make
+    # sure `tasks` is read fresh rather than from the identity map.
+    db.expire_all()
+    return await get_nfc_tag(db, tag_id)
+
+
+async def update_nfc_tag(
+    db: AsyncSession,
+    tag: NfcTag,
+    *,
+    label: str | None = None,
+    task_ids: list[int] | None = None,
+) -> NfcTag:
+    """Rename and/or replace a tag's tasks. Never touches `code` — the
+    sticker already written with it keeps working."""
+    tag_id = tag.id
+    if task_ids is not None:
+        ids = await _resolve_nfc_task_ids(db, task_ids)
+        await _set_nfc_tag_tasks(db, tag_id, ids)
+    if label is not None:
+        tag.label = label
+    await db.commit()
+    db.expire_all()
+    return await get_nfc_tag(db, tag_id)
 
 
 async def delete_nfc_tag(db: AsyncSession, tag: NfcTag) -> None:
@@ -3728,14 +3790,16 @@ async def _open_todo_for_task(
 
 async def complete_via_nfc(
     db: AsyncSession,
-    tag: NfcTag,
+    task: Task,
     user: HouseholdUser,
     *,
     force: bool = False,
     force_daily_cap: bool = False,
 ) -> NfcCompletion:
-    """What one tap of `tag` does, for `user` (whoever is logged in on the
-    tapping phone):
+    """What completing `task` from an NFC tag does, for `user` (whoever is
+    logged in on the tapping phone). The route has already checked `task`
+    is one the tag offers — a tag with one task sends it on the tap
+    itself, a tag with several sends whichever one the user picked:
 
     1. Swallowed as a duplicate if `user` already logged this task within
        NFC_DEDUP_WINDOW (unless an override is being sent — that's a
@@ -3749,7 +3813,6 @@ async def complete_via_nfc(
        like Home's button — including its chain-child and times_per_day
        checks, surfaced here as NfcCompletionError codes so the frontend
        can offer the same informed overrides Home does."""
-    task = tag.task
     if not task.active:
         raise NfcCompletionError("inactive", f'"{task.name}" is not active')
     # Serializes taps on the same task (a double read can land as two

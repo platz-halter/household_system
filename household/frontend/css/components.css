@@ -1553,5 +1553,55 @@
 }
 .nfc-result-actions { width: 100%; margin-top: var(--space-5); }
 
-/* Task editor's tag list: the tag URL is long and unbroken. */
+/* Tap screen for a tag with several tasks: one row per task, each with
+   its own button (and Undo/override once used). */
+.nfc-pick-list { width: 100%; margin-top: var(--space-4); text-align: left; }
+.nfc-pick-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+}
+.nfc-pick-row.nfc-pick-done { border-color: var(--color-success); }
+.nfc-pick-row.nfc-pick-inactive { opacity: 0.6; }
+.nfc-pick-check {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 2px solid var(--color-border);
+  color: var(--color-success);
+}
+.nfc-pick-done .nfc-pick-check { border-color: var(--color-success); background: var(--color-success-bg); }
+.nfc-pick-check .icon { width: 16px; height: 16px; }
+.nfc-pick-main { flex: 1; min-width: 0; }
+.nfc-pick-name { font-weight: 600; overflow-wrap: anywhere; }
+.nfc-pick-status { font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.nfc-pick-status-success { color: var(--color-success); }
+.nfc-pick-status-warning { color: var(--color-warning); }
+.nfc-pick-status-danger { color: var(--color-danger); }
+.nfc-pick-actions { display: flex; flex-direction: column; gap: var(--space-2); flex-shrink: 0; }
+
+/* Admin panel's tag list: the actions wrap under the text on a phone,
+   and the tag URL is long and unbroken. */
+.nfc-admin-tag {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+}
+.nfc-admin-tag + .nfc-admin-tag { margin-top: var(--space-2); }
+.nfc-admin-tag-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
 .nfc-tag-url { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }

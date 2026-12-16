@@ -5,6 +5,7 @@ import { showToast } from "./toast.js";
 import { escapeHtml, escapeAttr, showSkeletonAfterDelay, WEEKDAY_NAMES, wireToggle, isToggleOn } from "./util.js";
 import { showConfirmDialog } from "./confirmDialog.js";
 import { t } from "./i18n.js";
+import { initNfcAdminSection } from "./nfc.js";
 
 const HB = CONFIG.HOUSEHOLD_BASE;
 const AUTH_BASE = CONFIG.AUTH_BASE;
@@ -58,6 +59,14 @@ export async function renderAdmin(container) {
       <div class="settings-section">
         <h3>${escapeHtml(t("admin.default_language_heading"))}</h3>
         <div id="default-language-root"></div>
+      </div>
+
+      <div class="settings-section">
+        <h3>${escapeHtml(t("nfc.admin_heading"))}</h3>
+        <p class="muted" style="font-size: var(--font-size-xs); margin-top: -4px;">
+          ${escapeHtml(t("nfc.admin_desc"))}
+        </p>
+        <div id="nfc-admin-root"></div>
       </div>
 
       <div class="settings-section">
@@ -146,6 +155,7 @@ export async function renderAdmin(container) {
   await loadDefaultLanguage(container);
   await loadGoal(container);
   await loadMoneyRate(container);
+  await initNfcAdminSection(container.querySelector("#nfc-admin-root"));
   await loadSchedule(container);
   await loadOverdueCleanup(container);
   await loadAutoReport(container);

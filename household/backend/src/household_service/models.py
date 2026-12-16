@@ -1003,26 +1003,50 @@ class Notification(Base):
     household_user: Mapped[HouseholdUser] = relationship()
 
 
+# Which tasks one NFC tag offers, in the admin's order ("Laundry": fill,
+# empty, hang up, dry). CASCADE both ways: deleting a tag drops its links,
+# deleting a task only drops it from the tags that offered it (the tag —
+# and the sticker already written with its URL — stays usable for the
+# rest). Written only through crud.set_nfc_tag_tasks (delete + insert),
+# never through the relationship below, which is read-only.
+nfc_tag_tasks = Table(
+    "nfc_tag_tasks",
+    Base.metadata,
+    Column("tag_id", ForeignKey("nfc_tags.id", ondelete="CASCADE"), primary_key=True),
+    Column(
+        "task_id",
+        ForeignKey("tasks.id", ondelete="CASCADE"),
+        primary_key=True,
+        index=True,
+    ),
+    Column("position", Integer, nullable=False, server_default="0"),
+)
+
+
 class NfcTag(Base):
-    """A physical NFC sticker/card bound to one Task. The tag itself only
-    stores a URL (`{origin}/nfc/{code}`), so any phone can read it with no
-    app open — the logged-in user on that phone is who gets credited (see
-    crud.complete_via_nfc). `code` is random, not the task id, so a lost
-    or misused sticker can be revoked (delete the row) without touching
-    the task, and a task can have more than one tag (two bathrooms, one
-    "Clean bathroom" task). CASCADE on the task: a tag for a deleted task
-    has nothing left to complete."""
+    """A physical NFC sticker/card. The tag itself only stores a URL
+    (`{origin}/nfc/{code}`), so any phone can read it with no app open —
+    the logged-in user on that phone is who gets credited (see
+    crud.complete_via_nfc). `code` is random and never changes on edit, so
+    a lost or misused sticker can be revoked (delete the row) without
+    touching any task, and editing which tasks a tag offers never means
+    rewriting the sticker. One task: a tap completes it instantly. Several
+    (`nfc_tag_tasks`): the tap screen asks which one was done."""
 
     __tablename__ = "nfc_tags"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     code: Mapped[str] = mapped_column(String(32), unique=True, index=True)
-    task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id", ondelete="CASCADE"))
-    # Free-text note for telling several tags of one task apart
-    # ("upstairs", "kitchen fridge") — purely a label.
+    # The tag's name ("Laundry"). Required by the API for a new/edited
+    # tag; nullable only because tags from before the admin-panel editor
+    # (one per task, from the task wizard) could be unnamed.
     label: Mapped[str | None] = mapped_column(String(100), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
 
-    task: Mapped[Task] = relationship()
+    tasks: Mapped[list[Task]] = relationship(
+        secondary=nfc_tag_tasks,
+        order_by=nfc_tag_tasks.c.position,
+        viewonly=True,
+    )

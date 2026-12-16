@@ -49,7 +49,9 @@ from household_service.schemas import (
     NfcCompletionOut,
     NfcTagIn,
     NfcTagOut,
+    NfcTagResolveOut,
     NfcTagTaskOut,
+    NfcTagUpdate,
     NotificationOut,
     NudgeResult,
     PointsEntryOut,
@@ -1228,15 +1230,6 @@ async def delete_points_entry(
 # purpose — a link preview or prefetch of the URL must never log anything.
 
 
-async def _task_or_404(db: AsyncSession, task_id: int):
-    task = await crud.get_task(db, task_id)
-    if task is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Task not found"
-        )
-    return task
-
-
 async def _nfc_tag_or_404(db: AsyncSession, code: str):
     tag = await crud.get_nfc_tag_by_code(db, code)
     if tag is None:
@@ -1246,30 +1239,53 @@ async def _nfc_tag_or_404(db: AsyncSession, code: str):
     return tag
 
 
-@app.get("/tasks/{task_id}/nfc-tags", response_model=list[NfcTagOut])
+async def _nfc_tag_by_id_or_404(db: AsyncSession, tag_id: int):
+    tag = await crud.get_nfc_tag(db, tag_id)
+    if tag is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="NFC tag not found"
+        )
+    return tag
+
+
+@app.get("/nfc-tags", response_model=list[NfcTagOut])
 async def list_nfc_tags(
-    task_id: int,
     db: AsyncSession = Depends(get_db),
     _user: CurrentUser = Depends(can_admin),
 ):
-    await _task_or_404(db, task_id)
-    return await crud.list_nfc_tags(db, task_id)
+    return [NfcTagOut.from_model(tag) for tag in await crud.list_nfc_tags(db)]
 
 
-@app.post(
-    "/tasks/{task_id}/nfc-tags",
-    response_model=NfcTagOut,
-    status_code=status.HTTP_201_CREATED,
-)
+@app.post("/nfc-tags", response_model=NfcTagOut, status_code=status.HTTP_201_CREATED)
 async def create_nfc_tag(
-    task_id: int,
-    body: NfcTagIn | None = None,
+    body: NfcTagIn,
     db: AsyncSession = Depends(get_db),
     _user: CurrentUser = Depends(can_admin),
 ):
-    task = await _task_or_404(db, task_id)
-    label = ((body.label or "").strip() or None) if body else None
-    return await crud.create_nfc_tag(db, task, label)
+    try:
+        tag = await crud.create_nfc_tag(db, body.label, body.task_ids)
+    except ValueError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return NfcTagOut.from_model(tag)
+
+
+@app.patch("/nfc-tags/{tag_id}", response_model=NfcTagOut)
+async def update_nfc_tag(
+    tag_id: int,
+    body: NfcTagUpdate,
+    db: AsyncSession = Depends(get_db),
+    _user: CurrentUser = Depends(can_admin),
+):
+    tag = await _nfc_tag_by_id_or_404(db, tag_id)
+    try:
+        tag = await crud.update_nfc_tag(
+            db, tag, label=body.label, task_ids=body.task_ids
+        )
+    except ValueError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return NfcTagOut.from_model(tag)
 
 
 @app.delete("/nfc-tags/{tag_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -1278,26 +1294,19 @@ async def delete_nfc_tag(
     db: AsyncSession = Depends(get_db),
     _user: CurrentUser = Depends(can_admin),
 ):
-    tag = await crud.get_nfc_tag(db, tag_id)
-    if tag is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="NFC tag not found"
-        )
+    tag = await _nfc_tag_by_id_or_404(db, tag_id)
     await crud.delete_nfc_tag(db, tag)
 
 
-@app.get("/nfc/{code}", response_model=NfcTagTaskOut)
+@app.get("/nfc/{code}", response_model=NfcTagResolveOut)
 async def resolve_nfc_tag(
     code: str,
     db: AsyncSession = Depends(get_db),
     _user: CurrentUser = Depends(can_read),
 ):
     tag = await _nfc_tag_or_404(db, code)
-    return NfcTagTaskOut(
-        task_id=tag.task.id,
-        task_name=tag.task.name,
-        points=tag.task.points,
-        active=tag.task.active,
+    return NfcTagResolveOut(
+        label=tag.label, tasks=[NfcTagTaskOut.from_task(task) for task in tag.tasks]
     )
 
 
@@ -1309,11 +1318,33 @@ async def complete_via_nfc(
     user: CurrentUser = Depends(can_write),
 ):
     tag = await _nfc_tag_or_404(db, code)
+    task_id = body.task_id if body else None
+    if not tag.tasks:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This tag doesn't offer any tasks",
+        )
+    if task_id is None:
+        if len(tag.tasks) != 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This tag offers several tasks — say which one",
+            )
+        task = tag.tasks[0]
+    else:
+        # Only a task this tag actually offers — otherwise any tag's code
+        # would complete any task in the household.
+        task = next((x for x in tag.tasks if x.id == task_id), None)
+        if task is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="This tag doesn't offer that task",
+            )
     me = await _self(db, user)
     try:
         result = await crud.complete_via_nfc(
             db,
-            tag,
+            task,
             me,
             force=body.force if body else False,
             force_daily_cap=body.force_daily_cap if body else False,

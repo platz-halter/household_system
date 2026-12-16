@@ -334,27 +334,71 @@ class PointsEntryOut(BaseModel):
         )
 
 
-class NfcTagIn(BaseModel):
-    label: str | None = Field(default=None, max_length=100)
-
-
-class NfcTagOut(BaseModel):
-    id: int
-    code: str
-    task_id: int
-    label: str | None
-    created_at: datetime
-
-    model_config = {"from_attributes": True}
-
-
 class NfcTagTaskOut(BaseModel):
-    """What a tag points at, shown on the tap screen while it completes."""
+    """One task a tag offers — on the tap screen and in the admin list."""
 
     task_id: int
     task_name: str
     points: int
     active: bool
+
+    @classmethod
+    def from_task(cls, task) -> "NfcTagTaskOut":
+        return cls(
+            task_id=task.id, task_name=task.name, points=task.points, active=task.active
+        )
+
+
+def _clean_tag_label(v: str | None) -> str | None:
+    if v is None:
+        return None
+    v = v.strip()
+    if not v:
+        raise ValueError("Name must not be empty")
+    return v
+
+
+class NfcTagIn(BaseModel):
+    label: str = Field(max_length=100)
+    # Order is kept — it's the order the tap screen lists them in.
+    task_ids: list[int] = Field(min_length=1)
+
+    _label = field_validator("label")(_clean_tag_label)
+
+
+class NfcTagUpdate(BaseModel):
+    # Omitted = unchanged. `code` is deliberately not editable: a sticker
+    # already written with it has to keep working.
+    label: str | None = Field(default=None, max_length=100)
+    task_ids: list[int] | None = Field(default=None, min_length=1)
+
+    _label = field_validator("label")(_clean_tag_label)
+
+
+class NfcTagOut(BaseModel):
+    id: int
+    code: str
+    label: str | None
+    created_at: datetime
+    tasks: list[NfcTagTaskOut]
+
+    @classmethod
+    def from_model(cls, tag) -> "NfcTagOut":
+        return cls(
+            id=tag.id,
+            code=tag.code,
+            label=tag.label,
+            created_at=tag.created_at,
+            tasks=[NfcTagTaskOut.from_task(task) for task in tag.tasks],
+        )
+
+
+class NfcTagResolveOut(BaseModel):
+    """What a tag offers, for the tap screen: one task completes on the
+    spot; several are listed for the user to pick from."""
+
+    label: str | None
+    tasks: list[NfcTagTaskOut]
 
 
 class NfcCompleteRequest(BaseModel):
@@ -363,6 +407,9 @@ class NfcCompleteRequest(BaseModel):
     # the plain tap was refused (see crud.complete_via_nfc).
     force: bool = False
     force_daily_cap: bool = False
+    # Which of the tag's tasks to complete. Optional for a one-task tag;
+    # required once it offers several (400 without it).
+    task_id: int | None = None
 
 
 class NfcCompletionOut(BaseModel):

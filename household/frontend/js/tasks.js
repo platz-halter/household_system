@@ -9,7 +9,6 @@ import { openTriggerConfirmModal } from "./eventGroups.js";
 import { escapeHtml, escapeAttr, showSkeletonAfterDelay, WEEKDAY_LABELS, wireToggle, isToggleOn } from "./util.js";
 import { t, getLocale } from "./i18n.js";
 import { invalidateAllTasksCache } from "./home.js";
-import { nfcTagsSectionHtml, initNfcTagsSection } from "./nfc.js";
 
 const HB = CONFIG.HOUSEHOLD_BASE;
 
@@ -1491,7 +1490,6 @@ async function openTaskModal(container, writable, task = null) {
           ${icons.plus}<span>${escapeHtml(t("tasks.add_chain_task_btn"))}</span>
         </button>
       </div>
-      ${isAdmin() ? nfcTagsSectionHtml() : ""}
     </div>`
         : ""
     }
@@ -1634,9 +1632,6 @@ async function openTaskModal(container, writable, task = null) {
 
   if (task) {
     initChainLinksSection(body, task, writable);
-    // Admin-only, like the routes behind it — the section's markup is
-    // only rendered for an admin, so this is a no-op for anyone else.
-    if (isAdmin()) initNfcTagsSection(body, task);
   }
 
   async function doSave() {
