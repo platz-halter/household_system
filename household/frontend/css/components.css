@@ -403,6 +403,11 @@
 .modal-overlay {
   position: fixed;
   inset: 0;
+  /* The area the on-screen keyboard leaves free (keyboard.js mirrors the
+     visual viewport into these; both 0 without a keyboard), so a bottom
+     sheet sits right above the keyboard instead of behind it. */
+  top: var(--vv-top, 0px);
+  bottom: var(--vv-bottom, 0px);
   background: var(--color-overlay);
   display: flex;
   align-items: flex-end;
@@ -417,7 +422,8 @@
 .modal {
   width: 100%;
   max-width: 480px;
-  max-height: 92vh;
+  /* % of the overlay, i.e. of the space above the keyboard when open. */
+  max-height: min(92vh, 96%);
   overflow-y: auto;
   background: var(--color-bg);
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
@@ -461,6 +467,29 @@
 @media (max-width: 559px) {
   body:has(> .modal-overlay),
   body:has(> .lightbox-overlay) { overflow: hidden; }
+}
+
+/* With the keyboard open the sheet ends at the keyboard, not at the
+   home indicator — the extra bottom padding would only waste rows. */
+html.keyboard-open .modal { padding-bottom: var(--space-5); }
+
+/* Search-and-pick sheets (taskPicker.js): a fixed height, so the sheet
+   doesn't shrink as typing filters the list — the search field stays put
+   at the top and the results fill the space down to the keyboard. */
+.modal.modal-picker {
+  display: flex;
+  flex-direction: column;
+  height: min(92vh, 96%);
+}
+@media (min-width: 560px) {
+  .modal.modal-picker { height: min(640px, 92vh, 96%); }
+}
+.modal-picker > * { flex-shrink: 0; }
+.modal-picker > .modal-picker-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .modal-header h2 {

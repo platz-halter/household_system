@@ -20,7 +20,7 @@ export function openTaskPickerModal({
   const overlay = document.createElement("div");
   overlay.className = "modal-overlay";
   overlay.innerHTML = `
-    <div class="modal" role="dialog" aria-modal="true">
+    <div class="modal modal-picker" role="dialog" aria-modal="true">
       <div class="modal-header">
         <h2>${escapeHtml(title)}</h2>
         <button class="btn btn-icon btn-ghost" id="tp-close" aria-label="${escapeHtml(t("common.close"))}">${icons.close}</button>
@@ -30,7 +30,7 @@ export function openTaskPickerModal({
         <input type="search" id="tp-search" placeholder="${escapeAttr(t("common.search_tasks_placeholder"))}" />
       </div>
       <div class="chip-row" id="tp-categories" style="margin-bottom: var(--space-3);"></div>
-      <div id="tp-list" class="stack" style="max-height: 55vh; overflow-y: auto;"></div>
+      <div id="tp-list" class="stack modal-picker-list"></div>
     </div>
   `;
   document.body.appendChild(overlay);

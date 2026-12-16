@@ -7,6 +7,7 @@ import { showConfirmDialog } from "./confirmDialog.js";
 import { openTaskPickerModal } from "./taskPicker.js";
 import { openTriggerConfirmModal } from "./eventGroups.js";
 import { escapeHtml, escapeAttr, showSkeletonAfterDelay, WEEKDAY_LABELS, wireToggle, isToggleOn } from "./util.js";
+import { keepSearchResultsInView } from "./keyboard.js";
 import { t, getLocale } from "./i18n.js";
 import { invalidateAllTasksCache } from "./home.js";
 
@@ -283,6 +284,7 @@ async function renderTaskView(container, writable) {
       <div class="chip-row" id="task-filter-chips" style="margin-bottom: var(--space-3);"></div>
       <div id="task-list" class="stack"></div>
     `;
+    keepSearchResultsInView(root.querySelector("#task-search-input"), root.querySelector("#task-list"));
     root.querySelector("#task-search-input").addEventListener(
       "input",
       debounce((e) => {

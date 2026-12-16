@@ -6,6 +6,7 @@ import { registerServiceWorker } from "./push.js";
 import { initNotificationInbox } from "./notifications.js";
 import { t, applyStaticTranslations, syncLocaleFromServer } from "./i18n.js";
 import { installScrollHideFab } from "./util.js";
+import { installKeyboardInsets } from "./keyboard.js";
 import { initInstallPrompt } from "./installPrompt.js";
 import { takePendingNfcPath } from "./nfc.js";
 
@@ -65,6 +66,7 @@ async function boot() {
   // which needs at least one more navigation to get to).
   warmGroupRoleMap();
   installScrollHideFab();
+  installKeyboardInsets();
   initInstallPrompt();
   registerServiceWorker();
   initNotificationInbox();

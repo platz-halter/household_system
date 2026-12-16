@@ -7,6 +7,7 @@ import { takeoverControl } from "./takeover.js";
 import { refreshNotificationBadge } from "./notifications.js";
 import { showConfirmDialog } from "./confirmDialog.js";
 import { escapeHtml, escapeAttr, dueBadge, showSkeletonAfterDelay, WEEKDAY_LABELS } from "./util.js";
+import { keepSearchResultsInView } from "./keyboard.js";
 import { t } from "./i18n.js";
 
 const HB = CONFIG.HOUSEHOLD_BASE;
@@ -105,6 +106,7 @@ export async function renderHome(container) {
   const selection = { mode: false, ids: new Set() };
   pageSelection = selection; // so a completion triggered from "Assigned to you" (which has no selection of its own) can still refresh the All-tasks list below it
 
+  keepSearchResultsInView(container.querySelector("#search-input"), container.querySelector("#task-list"));
   container.querySelector("#search-input").addEventListener(
     "input",
     debounce((e) => {
