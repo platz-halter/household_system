@@ -26,6 +26,7 @@ export const en = {
 
   // --- login.js / main.js ------------------------------------------------
   "login.with_authentik": "Log in with Authentik",
+  "login.signing_in": "Signing you in…",
   "login.use_local": "Use a local account instead",
   "login.use_authentik_instead": "Use Authentik instead",
   "login.username": "Username",

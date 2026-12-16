@@ -10,6 +10,12 @@ const ID_TOKEN_KEY = "hs_id_token"; // authentik only — needed as id_token_hin
 const END_SESSION_URL_KEY = "hs_end_session_url";
 const OIDC_STATE_KEY = "hs_oidc_state"; // sessionStorage
 const OIDC_VERIFIER_KEY = "hs_oidc_verifier"; // sessionStorage
+// Silent Authentik sign-in (trySilentAuthentikLogin below). Both in
+// localStorage, not sessionStorage, so the loop guard can't be lost
+// across the redirect round-trip on a mobile browser that drops it.
+const SILENT_SSO_AT_KEY = "hs_silent_sso_at"; // when the last attempt left
+const NO_AUTO_SSO_KEY = "hs_no_auto_sso"; // set by logout / a local login
+const SILENT_SSO_COOLDOWN_MS = 2 * 60 * 1000;
 
 // The admin/user/viewer group NAMES, for UI display/gating ONLY (hiding
 // the add-item button for viewers, the router's /admin guard, etc.) —
@@ -205,6 +211,9 @@ export async function login(username, password) {
   const data = await resp.json();
   clearToken(); // drop any leftover Authentik session state first
   setSession({ accessToken: data.access_token, source: "local" });
+  // Someone using a local account: when this session ends, show the
+  // login page rather than trying Authentik behind their back.
+  localStorage.setItem(NO_AUTO_SSO_KEY, "1");
 }
 
 // --- Authentik OIDC (Authorization Code + PKCE, public SPA client) --
@@ -264,8 +273,11 @@ async function sha256Base64Url(text) {
   return base64UrlEncode(new Uint8Array(digest));
 }
 
-/** Redirects the browser to Authentik's login page. Never returns. */
-export async function loginWithAuthentik() {
+/** Redirects the browser to Authentik's login page. Never returns.
+ * `silent`: ask Authentik not to show any page at all (`prompt=none`) —
+ * it sends the browser straight back with a code when its own session
+ * is still active, or with `error=login_required` when it isn't. */
+export async function loginWithAuthentik({ silent = false } = {}) {
   const config = await getAuthentikConfig();
   const verifier = randomString(48);
   const challenge = await sha256Base64Url(verifier);
@@ -283,7 +295,37 @@ export async function loginWithAuthentik() {
     code_challenge: challenge,
     code_challenge_method: "S256",
   });
+  if (silent) params.set("prompt", "none");
   _navigate(`${config.authorize_url}?${params}`);
+}
+
+/**
+ * The login page calls this first: with no token of our own (new
+ * browser, iPhone Safari next to the home-screen app, an expired
+ * session) but a still-active Authentik session, this signs the user in
+ * without them pressing "Log in with Authentik" — a round-trip with no
+ * Authentik page shown. Returns true if the browser is navigating away,
+ * false if the login page should just be shown.
+ *
+ * Not attempted after an explicit logout or a local-account login (the
+ * user chose not to be signed in through Authentik), when Authentik
+ * isn't configured, or within SILENT_SSO_COOLDOWN_MS of the last try —
+ * that guard is what stops a failed attempt (Authentik has no session:
+ * it comes back to "/", which routes to /login again) from looping.
+ */
+export async function trySilentAuthentikLogin() {
+  if (localStorage.getItem(NO_AUTO_SSO_KEY)) return false;
+  const last = Number(localStorage.getItem(SILENT_SSO_AT_KEY) || 0);
+  if (Date.now() - last < SILENT_SSO_COOLDOWN_MS) return false;
+  try {
+    const config = await getAuthentikConfig();
+    if (!config.client_id || !config.authorize_url) return false;
+    localStorage.setItem(SILENT_SSO_AT_KEY, String(Date.now()));
+    await loginWithAuthentik({ silent: true });
+    return true;
+  } catch {
+    return false; // auth service unreachable — the login page still works
+  }
 }
 
 /**
@@ -343,6 +385,8 @@ export async function handleAuthentikCallback() {
       idToken: data.id_token,
       endSessionUrl: config.end_session_url,
     });
+    localStorage.removeItem(SILENT_SSO_AT_KEY);
+    localStorage.removeItem(NO_AUTO_SSO_KEY);
     return true;
   } catch {
     return false;
@@ -465,6 +509,10 @@ export function logout() {
   // itself) happens to be unreachable right now.
   const endSessionUrl = localStorage.getItem(END_SESSION_URL_KEY);
   clearToken();
+  // An explicit logout must stay logged out — without this, the login
+  // page's silent Authentik sign-in would log straight back in whenever
+  // the Authentik session outlived ours. Cleared by the next login.
+  localStorage.setItem(NO_AUTO_SSO_KEY, "1");
 
   if (source === "authentik" && endSessionUrl) {
     const params = new URLSearchParams({ post_logout_redirect_uri: window.location.origin + "/" });

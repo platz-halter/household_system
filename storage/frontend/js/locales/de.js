@@ -27,6 +27,7 @@ export const de = {
 
   // --- login.js / main.js ------------------------------------------------
   "login.with_authentik": "Mit Authentik anmelden",
+  "login.signing_in": "Du wirst angemeldet…",
   "login.use_local": "Stattdessen ein lokales Konto verwenden",
   "login.use_authentik_instead": "Stattdessen Authentik verwenden",
   "login.username": "Benutzername",

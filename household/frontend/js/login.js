@@ -1,4 +1,4 @@
-import { login, loginWithAuthentik } from "./auth.js";
+import { login, loginWithAuthentik, trySilentAuthentikLogin } from "./auth.js";
 import { showToast } from "./toast.js";
 import { icons } from "./icons.js";
 import { navigate } from "./router.js";
@@ -12,6 +12,8 @@ export function renderLogin(container) {
     <div class="container-narrow center" style="min-height: 100vh; flex-direction: column;">
       <div style="margin-bottom: var(--space-6);">${icons.checklist}</div>
 
+      <p class="muted hidden" id="silent-sso-note">${escapeHtml(t("login.signing_in"))}</p>
+      <div id="login-choices" style="width: 100%; display: flex; flex-direction: column; align-items: center;">
       <button class="btn btn-primary btn-block" id="authentik-login-btn">${escapeHtml(t("login.with_authentik"))}</button>
 
       <button class="btn btn-ghost" id="toggle-local-login" style="margin-top: var(--space-4);">
@@ -29,8 +31,22 @@ export function renderLogin(container) {
         </div>
         <button class="btn btn-block" type="submit" id="login-submit">${escapeHtml(t("login.submit"))}</button>
       </form>
+      </div>
     </div>
   `;
+
+  // With an Authentik session still active, sign in without a click.
+  // The buttons are hidden meanwhile so they don't flash up just before
+  // the redirect; they come back if no attempt is made.
+  const choices = container.querySelector("#login-choices");
+  const note = container.querySelector("#silent-sso-note");
+  choices.classList.add("hidden");
+  note.classList.remove("hidden");
+  trySilentAuthentikLogin().then((redirecting) => {
+    if (redirecting) return;
+    note.classList.add("hidden");
+    choices.classList.remove("hidden");
+  });
 
   container.querySelector("#authentik-login-btn").addEventListener("click", async () => {
     // On success this redirects the browser away and never returns. On
