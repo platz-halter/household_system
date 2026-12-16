@@ -417,6 +417,9 @@ class NfcCompletionOut(BaseModel):
     # True when this tap was a duplicate read swallowed by
     # crud.NFC_DEDUP_WINDOW — `entry` is the earlier completion.
     duplicate: bool
+    # Display name of whoever held the Board item this tap took over and
+    # completed, when it wasn't the tapper (see crud.complete_via_nfc).
+    taken_over_from: str | None = None
     entry: PointsEntryOut
 
 

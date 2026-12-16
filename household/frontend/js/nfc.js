@@ -364,6 +364,8 @@ async function undoEntry(entryId) {
 
 function doneLine(res) {
   if (res.duplicate) return t("nfc.duplicate");
+  // Someone else held it on the Board — this tap took it over for you.
+  if (res.taken_over_from) return t("nfc.taken_over", { name: res.taken_over_from });
   if (res.kind === "todo") return t("nfc.completed_todo");
   return t("nfc.completed");
 }
@@ -382,14 +384,13 @@ function describeError(err) {
     return { tone: "danger", lines: [t(tagGone ? "nfc.unknown_tag" : "nfc.task_not_on_tag")], override: null, retry: false };
   }
   if (err.status === 409 && detail) {
-    const heldLine = detail.held_by ? [t("nfc.held_by", { name: detail.held_by })] : [];
     if (detail.code === "inactive") {
       return { tone: "warning", lines: [t("nfc.inactive")], override: null, retry: false };
     }
     if (detail.code === "chain_child") {
       return {
         tone: "warning",
-        lines: [t("nfc.chain_child"), ...heldLine],
+        lines: [t("nfc.chain_child")],
         override: { flag: "force", label: t("nfc.complete_anyway") },
         retry: false,
       };
@@ -397,7 +398,7 @@ function describeError(err) {
     if (detail.code === "daily_cap") {
       return {
         tone: "warning",
-        lines: [t("nfc.daily_cap", { count: detail.done_today ?? 0 }), ...heldLine],
+        lines: [t("nfc.daily_cap", { count: detail.done_today ?? 0 })],
         override: { flag: "force_daily_cap", label: t("nfc.log_anyway") },
         retry: false,
       };

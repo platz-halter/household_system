@@ -559,8 +559,8 @@ export const en = {
   "nfc.read_only": "Your account is read-only, so it can't complete tasks.",
   "nfc.inactive": "This task is turned off right now.",
   "nfc.chain_child":
-    "This is a chained task, and there's no open Board item for it that's yours or up for grabs.",
-  "nfc.held_by": "{name} currently has it on the Board.",
+    "This is a chained task, and there's no open Board item for it right now.",
+  "nfc.taken_over": "Done — taken over from {name} and completed for you.",
   "nfc.daily_cap": {
     one: "Already done {count} time today — that's its daily limit.",
     other: "Already done {count} times today — that's its daily limit.",

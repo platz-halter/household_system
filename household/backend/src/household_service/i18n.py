@@ -67,6 +67,14 @@ _STRINGS: dict[str, dict[Lang, str]] = {
         "en": "{requester} asked you to: {todo}",
         "de": "{requester} bittet dich darum: {todo}",
     },
+    "nfc_taken_over.title": {
+        "en": "Task done by someone else",
+        "de": "Aufgabe von jemand anderem erledigt",
+    },
+    "nfc_taken_over.body": {
+        "en": '{completer} did "{todo}" and took it over from you',
+        "de": '{completer} hat „{todo}" erledigt und dir abgenommen',
+    },
     "reassigned.title": {
         "en": "Task reassigned to you",
         "de": "Aufgabe dir neu zugewiesen",

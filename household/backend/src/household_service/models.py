@@ -662,6 +662,14 @@ class TodoItem(Base):
     exclude_user_id: Mapped[int | None] = mapped_column(
         ForeignKey("household_users.id", ondelete="SET NULL"), nullable=True
     )
+    # Set when an NFC tap completed this item while someone ELSE held it
+    # (crud.complete_via_nfc takes it over: whoever tapped did the work).
+    # Remembers the original holder so undoing that completion
+    # (crud.delete_points_entry) hands it back instead of leaving it on
+    # the tapper. Cleared again by that undo.
+    nfc_taken_over_from_id: Mapped[int | None] = mapped_column(
+        ForeignKey("household_users.id", ondelete="SET NULL"), nullable=True
+    )
     # Which Task this todo is a one-off instance OF — set when it was
     # created directly from a task's own definition rather than freely
     # typed (an event group's root todos, and "From task" on the New

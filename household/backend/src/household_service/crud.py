@@ -2950,6 +2950,10 @@ async def delete_points_entry(db: AsyncSession, entry: PointsEntry) -> None:
             todo.status = TodoStatus.open
             todo.completed_by_id = None
             todo.completed_at = None
+            # An NFC tap that took this over from someone: give it back.
+            if todo.nfc_taken_over_from_id is not None:
+                todo.assigned_to_id = todo.nfc_taken_over_from_id
+                todo.nfc_taken_over_from_id = None
     await db.delete(entry)
     await db.commit()
 
@@ -3620,22 +3624,12 @@ class NfcCompletionError(ValueError):
     """A tap that can't complete anything without an explicit, informed
     override (or at all). `code` is what the frontend branches on:
     `inactive`, `chain_child` (needs `force`), `daily_cap` (needs
-    `force_daily_cap`). `held_by` names whoever currently holds an open
-    Board todo for this task, if anyone else does — completing directly
-    anyway would leave theirs open next to it."""
+    `force_daily_cap`)."""
 
-    def __init__(
-        self,
-        code: str,
-        message: str,
-        *,
-        done_today: int | None = None,
-        held_by: str | None = None,
-    ):
+    def __init__(self, code: str, message: str, *, done_today: int | None = None):
         super().__init__(message)
         self.code = code
         self.done_today = done_today
-        self.held_by = held_by
 
 
 @dataclass
@@ -3647,6 +3641,9 @@ class NfcCompletion:
     # True when this tap was swallowed by NFC_DEDUP_WINDOW — `entry` is
     # the earlier completion, nothing new was logged.
     duplicate: bool = False
+    # Who held the Board item this tap took over and completed, if it
+    # was someone else.
+    taken_over_from: str | None = None
 
 
 # Upper bound on how many tasks one tag offers — the tap screen lists
@@ -3745,45 +3742,38 @@ async def delete_nfc_tag(db: AsyncSession, tag: NfcTag) -> None:
 
 
 async def _open_todo_for_task(
-    db: AsyncSession, task_id: int, user: HouseholdUser, *, mine_or_free: bool
+    db: AsyncSession, task_id: int, user: HouseholdUser
 ) -> TodoItem | None:
     """The open Board todo that represents one occurrence of `task_id`
     (posted "From task"/as an Event Group root — `source_task_id` — or
-    chain-spawned — `chain_link.child_task_id`). With `mine_or_free`,
-    only one assigned to `user`, or unassigned and not excluding them;
-    preferring their own, then the most urgent. Without it, any open one
-    (used only to name who holds it in an error)."""
+    chain-spawned — `chain_link.child_task_id`) that an NFC tap by `user`
+    should complete. ANY open one qualifies, whoever holds it — the
+    person tapping has already done the work. Preference: `user`'s own,
+    then an unassigned one, then someone else's; within each, one whose
+    chain rule doesn't exclude `user` (TodoItem.exclude_user_id) before
+    one that does, then the most urgent."""
     represents = or_(
         and_(TodoItem.chain_link_id.is_(None), TodoItem.source_task_id == task_id),
         TaskChainLink.child_task_id == task_id,
     )
+    # coalesce: these comparisons are NULL (not false) on a NULL column,
+    # and Postgres sorts NULLs FIRST under DESC.
+    mine = func.coalesce(TodoItem.assigned_to_id == user.id, False)
+    excluded = func.coalesce(TodoItem.exclude_user_id == user.id, False)
     query = (
         select(TodoItem)
         .options(selectinload(TodoItem.assigned_to))
         .outerjoin(TaskChainLink, TodoItem.chain_link_id == TaskChainLink.id)
         .where(TodoItem.status == TodoStatus.open, represents)
-    )
-    if mine_or_free:
-        query = query.where(
-            or_(
-                TodoItem.assigned_to_id == user.id,
-                and_(
-                    TodoItem.assigned_to_id.is_(None),
-                    or_(
-                        TodoItem.exclude_user_id.is_(None),
-                        TodoItem.exclude_user_id != user.id,
-                    ),
-                ),
-            )
+        .order_by(
+            mine.desc(),
+            TodoItem.assigned_to_id.is_(None).desc(),
+            excluded.asc(),
+            TodoItem.due_date.asc().nulls_last(),
+            TodoItem.id,
         )
-    query = query.order_by(
-        # coalesce: `assigned_to_id = me` is NULL (not false) for an
-        # unassigned todo, and Postgres sorts NULLs FIRST under DESC — a
-        # free todo would otherwise beat the tapper's own.
-        func.coalesce(TodoItem.assigned_to_id == user.id, False).desc(),
-        TodoItem.due_date.asc().nulls_last(),
-        TodoItem.id,
-    ).limit(1)
+        .limit(1)
+    )
     result = await db.execute(query)
     return result.scalar_one_or_none()
 
@@ -3804,11 +3794,15 @@ async def complete_via_nfc(
     1. Swallowed as a duplicate if `user` already logged this task within
        NFC_DEDUP_WINDOW (unless an override is being sent — that's a
        deliberate second request from the result screen, not a re-read).
-    2. If an open Board todo for this task is assigned to `user`, or is
-       up for grabs, complete THAT (crud.complete_todo) — completing the
-       task directly would leave it open on the Board and count the
-       occurrence twice. This is also the only normal way a chain-child
-       task ("Empty dishwasher") gets done.
+    2. If the Board has an open todo for this task, complete THAT
+       (crud.complete_todo) — whoever holds it. Tapping the tag means the
+       tapper did the work, so no takeover request or admin reassign is
+       needed first: a todo held by someone else is reassigned to the
+       tapper, completed, and its original holder notified (Undo hands
+       it back — see TodoItem.nfc_taken_over_from_id). Completing the
+       task directly instead would leave the todo open on the Board and
+       count the occurrence twice. This is also the normal way a
+       chain-child task ("Empty dishwasher") gets done.
     3. Otherwise complete the task directly (crud.complete_task), exactly
        like Home's button — including its chain-child and times_per_day
        checks, surfaced here as NfcCompletionError codes so the frontend
@@ -3839,21 +3833,42 @@ async def complete_via_nfc(
                 entry=previous, kind=previous.source.value, duplicate=True
             )
 
-    todo = await _open_todo_for_task(db, task.id, user, mine_or_free=True)
+    todo = await _open_todo_for_task(db, task.id, user)
     if todo is not None:
+        previous = todo.assigned_to
+        taken_over = previous is not None and previous.id != user.id
+        if taken_over:
+            todo.nfc_taken_over_from_id = previous.id
+            todo.assigned_to_id = user.id
         await complete_todo(db, todo, user)
         result = await db.execute(
             _points_entry_query().where(PointsEntry.todo_item_id == todo.id)
         )
-        return NfcCompletion(entry=result.scalar_one(), kind="todo")
+        entry = result.scalar_one()
+        if taken_over:
+            lang = previous.preferred_language
+            await _notify(
+                db,
+                previous.id,
+                title=t(lang, "nfc_taken_over.title"),
+                body=t(
+                    lang,
+                    "nfc_taken_over.body",
+                    completer=user.display_name,
+                    todo=todo.title,
+                ),
+                url="/board",
+            )
+        return NfcCompletion(
+            entry=entry,
+            kind="todo",
+            taken_over_from=previous.display_name if taken_over else None,
+        )
 
-    held = await _open_todo_for_task(db, task.id, user, mine_or_free=False)
-    held_by = held.assigned_to.display_name if held and held.assigned_to else None
     if not force and await is_chain_child(db, task.id):
         raise NfcCompletionError(
             "chain_child",
-            f'"{task.name}" is a chained task with no open todo for you',
-            held_by=held_by,
+            f'"{task.name}" is a chained task with no open Board item',
         )
     done_today = await _completions_today_count(db, task.id)
     if not force_daily_cap and done_today >= task.times_per_day:
@@ -3861,7 +3876,6 @@ async def complete_via_nfc(
             "daily_cap",
             f'"{task.name}" has already been completed {done_today}x today',
             done_today=done_today,
-            held_by=held_by,
         )
     entry = await complete_task(
         db, task, user, force=force, force_daily_cap=force_daily_cap

@@ -560,8 +560,8 @@ export const de = {
   "nfc.read_only": "Dein Konto ist schreibgeschützt und kann keine Aufgaben erledigen.",
   "nfc.inactive": "Diese Aufgabe ist gerade deaktiviert.",
   "nfc.chain_child":
-    "Das ist eine Folgeaufgabe, und es gibt keinen offenen Board-Eintrag dafür, der dir gehört oder frei ist.",
-  "nfc.held_by": "{name} hat sie gerade auf dem Board.",
+    "Das ist eine Folgeaufgabe, und es gibt gerade keinen offenen Board-Eintrag dafür.",
+  "nfc.taken_over": "Erledigt — von {name} übernommen und für dich abgeschlossen.",
   "nfc.daily_cap": {
     one: "Heute schon {count}-mal erledigt — das ist das Tageslimit.",
     other: "Heute schon {count}-mal erledigt — das ist das Tageslimit.",

@@ -1360,12 +1360,12 @@ async def complete_via_nfc(
                 "code": exc.code,
                 "message": str(exc),
                 "done_today": exc.done_today,
-                "held_by": exc.held_by,
             },
         ) from exc
     return NfcCompletionOut(
         kind=result.kind,
         duplicate=result.duplicate,
+        taken_over_from=result.taken_over_from,
         entry=PointsEntryOut.from_model(result.entry),
     )
 
