@@ -524,8 +524,13 @@ function todoRow(todo, container, writable) {
   // off there's no cluster header to carry this information, and even
   // when it's on, a row can end up far from its header (see
   // renderTodoList), so the badge is the only reliable place to see it.
+  // Ellipsized on a narrow row (.meta-nowrap) — the title keeps the full
+  // name reachable on hover/long-press.
+  const createdByLabel = todo.created_by
+    ? t("board.created_by", { name: todo.created_by.display_name })
+    : t("board.scheduled");
   const eventBadge = todo.event_group_name
-    ? `<span class="badge badge-info">${escapeHtml(todo.event_group_name)}</span>`
+    ? `<span class="badge badge-info badge-truncate"><span>${escapeHtml(todo.event_group_name)}</span></span>`
     : "";
 
   // Also requires status === "open": the `.takeover-slot` markup below
@@ -546,7 +551,7 @@ function todoRow(todo, container, writable) {
         ${statusBadge}
         ${chainBadge}
         ${eventBadge}
-        <span>${todo.created_by ? escapeHtml(t("board.created_by", { name: todo.created_by.display_name })) : escapeHtml(t("board.scheduled"))}</span>
+        <span class="meta-nowrap" title="${escapeAttr(createdByLabel)}">${escapeHtml(createdByLabel)}</span>
       </div>
     </div>
     <div class="list-row-points"><span>${todo.points}</span><span class="muted">${escapeHtml(t("common.pts"))}</span></div>

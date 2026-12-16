@@ -1,6 +1,7 @@
 import calendar
 import logging
 import math
+import secrets
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -22,6 +23,7 @@ from household_service.models import (
     EventGroupTask,
     HouseholdSettings,
     HouseholdUser,
+    NfcTag,
     Notification,
     PointsEntry,
     PointsSource,
@@ -313,7 +315,9 @@ async def _resolve_pinned_users(
     if missing:
         raise ValueError(f"Unknown pinned user id(s): {sorted(missing)}")
     if any(u.role == "viewer" for u in found):
-        raise ValueError("a viewer can't be pinned to a task — they can never complete it")
+        raise ValueError(
+            "a viewer can't be pinned to a task — they can never complete it"
+        )
     return found
 
 
@@ -444,9 +448,7 @@ async def list_chain_links(
     result = await db.execute(
         select(TaskChainLink)
         .where(TaskChainLink.parent_task_id == parent_task_id)
-        .options(
-            selectinload(TaskChainLink.child_task).selectinload(Task.pinned_users)
-        )
+        .options(selectinload(TaskChainLink.child_task).selectinload(Task.pinned_users))
         .order_by(TaskChainLink.position)
     )
     return list(result.scalars().all())
@@ -1440,9 +1442,7 @@ async def cancel_todo(db: AsyncSession, todo: TodoItem) -> TodoItem:
     if descendant_ids:
         await db.execute(
             update(TodoItem)
-            .where(
-                TodoItem.id.in_(descendant_ids), TodoItem.status != TodoStatus.open
-            )
+            .where(TodoItem.id.in_(descendant_ids), TodoItem.status != TodoStatus.open)
             .values(spawned_by_todo_id=None)
         )
         await db.execute(
@@ -1786,9 +1786,7 @@ async def _gather_balancer_load(
     # existing assignment was computed under the old boundary.
     current_assignments_result = await db.execute(
         select(TaskAssignment)
-        .options(
-            selectinload(TaskAssignment.task).selectinload(Task.pinned_users)
-        )
+        .options(selectinload(TaskAssignment.task).selectinload(Task.pinned_users))
         .where(TaskAssignment.period_start <= as_of, TaskAssignment.period_end >= as_of)
     )
     current_assignments = list(current_assignments_result.scalars().all())
@@ -2912,16 +2910,45 @@ async def get_points_entry(db: AsyncSession, entry_id: int) -> PointsEntry | Non
 
 
 async def delete_points_entry(db: AsyncSession, entry: PointsEntry) -> None:
-    """Admin-only undo for a mistaken direct task completion (source ==
-    task — see main.delete_points_entry, which rejects a todo-sourced
-    one outright) — removes the points and, since `_completions_today_
+    """Undo for a mistaken completion — a direct task completion (an
+    admin may remove anyone's, any other writable user only their own),
+    or, for the NFC tap screen's Undo, the caller's own todo completion,
+    which also reopens the Board item (see the end of this function;
+    main.delete_points_entry enforces who may). Removes the points and, since `_completions_today_
     count`/`doneForToday` are both live COUNT queries over this table,
-    un-marks "done today" too, with nothing else to clean up. Deleting a
-    task- or todo-sourced row either way is always safe on its own: a
-    task has no FK pointing back at a PointsEntry at all, and TodoItem's
-    own completed_at/completed_by_id/status aren't derived from this
-    table, so they're simply left as they are — only relevant for the
-    todo case this function doesn't handle."""
+    un-marks "done today" too.
+
+    Also removes the chain todos this completion spawned
+    (`_spawn_chain_children`, keyed by `spawned_by_entry_id`) that are
+    still OPEN — the completion they hang off never happened, as far as
+    the ledger is concerned. Without this they stayed on the Board
+    (`spawned_by_entry_id` is ON DELETE SET NULL), and completing the
+    task again spawned a second set next to them, since the new entry's
+    id satisfies the `(chain_link_id, spawned_by_entry_id)` idempotency
+    constraint afresh. Same "open only" rule as crud.cancel_todo: a
+    child someone already completed (real points) or cancelled is left
+    alone and just loses its pointer via the SET NULL. Goes through
+    _hard_delete_todos so a deeper descendant that's already completed
+    is detached rather than cascaded away with its open parent."""
+    open_children = await db.scalars(
+        select(TodoItem.id).where(
+            TodoItem.spawned_by_entry_id == entry.id,
+            TodoItem.status == TodoStatus.open,
+        )
+    )
+    await _hard_delete_todos(db, list(open_children))
+    if entry.source == PointsSource.todo and entry.todo_item_id is not None:
+        # A todo completion (only reachable from the NFC result screen's
+        # Undo — main.delete_points_entry decides who may) also put the
+        # Board item itself into `completed`; put it back to open, same
+        # assignee as before, so ledger and Board agree again. A pending
+        # takeover request complete_todo cancelled is NOT restored —
+        # whoever asked can simply ask again.
+        todo = await db.get(TodoItem, entry.todo_item_id)
+        if todo is not None and todo.status == TodoStatus.completed:
+            todo.status = TodoStatus.open
+            todo.completed_by_id = None
+            todo.completed_at = None
     await db.delete(entry)
     await db.commit()
 
@@ -3577,3 +3604,203 @@ async def notify_new_report(
         await _notify(
             db, admin.id, title=t(lang, "report_ready.title"), body=body, url="/admin"
         )
+
+
+# ---- NFC tags -----------------------------------------------------------
+
+# A phone's NFC reader commonly fires twice for one physical tap, and a
+# PWA resume can replay a page load — a second tap of the same tag by the
+# same person inside this window returns the first completion instead of
+# logging another one.
+NFC_DEDUP_WINDOW = timedelta(seconds=45)
+
+
+class NfcCompletionError(ValueError):
+    """A tap that can't complete anything without an explicit, informed
+    override (or at all). `code` is what the frontend branches on:
+    `inactive`, `chain_child` (needs `force`), `daily_cap` (needs
+    `force_daily_cap`). `held_by` names whoever currently holds an open
+    Board todo for this task, if anyone else does — completing directly
+    anyway would leave theirs open next to it."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        done_today: int | None = None,
+        held_by: str | None = None,
+    ):
+        super().__init__(message)
+        self.code = code
+        self.done_today = done_today
+        self.held_by = held_by
+
+
+@dataclass
+class NfcCompletion:
+    entry: PointsEntry
+    # "task" (direct completion, like Home's button) or "todo" (an open
+    # Board item for this task was completed instead).
+    kind: str
+    # True when this tap was swallowed by NFC_DEDUP_WINDOW — `entry` is
+    # the earlier completion, nothing new was logged.
+    duplicate: bool = False
+
+
+async def list_nfc_tags(db: AsyncSession, task_id: int) -> list[NfcTag]:
+    result = await db.execute(
+        select(NfcTag).where(NfcTag.task_id == task_id).order_by(NfcTag.id)
+    )
+    return list(result.scalars().all())
+
+
+async def get_nfc_tag(db: AsyncSession, tag_id: int) -> NfcTag | None:
+    return await db.get(NfcTag, tag_id)
+
+
+async def get_nfc_tag_by_code(db: AsyncSession, code: str) -> NfcTag | None:
+    result = await db.execute(
+        select(NfcTag).options(selectinload(NfcTag.task)).where(NfcTag.code == code)
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_nfc_tag(db: AsyncSession, task: Task, label: str | None) -> NfcTag:
+    # 9 random bytes -> 12 URL-safe chars: short enough to keep the tag's
+    # URL record small (cheap NTAG213 stickers hold ~137 bytes), far too
+    # many to guess.
+    tag = NfcTag(code=secrets.token_urlsafe(9), task_id=task.id, label=label)
+    db.add(tag)
+    await db.commit()
+    await db.refresh(tag)
+    return tag
+
+
+async def delete_nfc_tag(db: AsyncSession, tag: NfcTag) -> None:
+    await db.delete(tag)
+    await db.commit()
+
+
+async def _open_todo_for_task(
+    db: AsyncSession, task_id: int, user: HouseholdUser, *, mine_or_free: bool
+) -> TodoItem | None:
+    """The open Board todo that represents one occurrence of `task_id`
+    (posted "From task"/as an Event Group root — `source_task_id` — or
+    chain-spawned — `chain_link.child_task_id`). With `mine_or_free`,
+    only one assigned to `user`, or unassigned and not excluding them;
+    preferring their own, then the most urgent. Without it, any open one
+    (used only to name who holds it in an error)."""
+    represents = or_(
+        and_(TodoItem.chain_link_id.is_(None), TodoItem.source_task_id == task_id),
+        TaskChainLink.child_task_id == task_id,
+    )
+    query = (
+        select(TodoItem)
+        .options(selectinload(TodoItem.assigned_to))
+        .outerjoin(TaskChainLink, TodoItem.chain_link_id == TaskChainLink.id)
+        .where(TodoItem.status == TodoStatus.open, represents)
+    )
+    if mine_or_free:
+        query = query.where(
+            or_(
+                TodoItem.assigned_to_id == user.id,
+                and_(
+                    TodoItem.assigned_to_id.is_(None),
+                    or_(
+                        TodoItem.exclude_user_id.is_(None),
+                        TodoItem.exclude_user_id != user.id,
+                    ),
+                ),
+            )
+        )
+    query = query.order_by(
+        # coalesce: `assigned_to_id = me` is NULL (not false) for an
+        # unassigned todo, and Postgres sorts NULLs FIRST under DESC — a
+        # free todo would otherwise beat the tapper's own.
+        func.coalesce(TodoItem.assigned_to_id == user.id, False).desc(),
+        TodoItem.due_date.asc().nulls_last(),
+        TodoItem.id,
+    ).limit(1)
+    result = await db.execute(query)
+    return result.scalar_one_or_none()
+
+
+async def complete_via_nfc(
+    db: AsyncSession,
+    tag: NfcTag,
+    user: HouseholdUser,
+    *,
+    force: bool = False,
+    force_daily_cap: bool = False,
+) -> NfcCompletion:
+    """What one tap of `tag` does, for `user` (whoever is logged in on the
+    tapping phone):
+
+    1. Swallowed as a duplicate if `user` already logged this task within
+       NFC_DEDUP_WINDOW (unless an override is being sent — that's a
+       deliberate second request from the result screen, not a re-read).
+    2. If an open Board todo for this task is assigned to `user`, or is
+       up for grabs, complete THAT (crud.complete_todo) — completing the
+       task directly would leave it open on the Board and count the
+       occurrence twice. This is also the only normal way a chain-child
+       task ("Empty dishwasher") gets done.
+    3. Otherwise complete the task directly (crud.complete_task), exactly
+       like Home's button — including its chain-child and times_per_day
+       checks, surfaced here as NfcCompletionError codes so the frontend
+       can offer the same informed overrides Home does."""
+    task = tag.task
+    if not task.active:
+        raise NfcCompletionError("inactive", f'"{task.name}" is not active')
+    # Serializes taps on the same task (a double read can land as two
+    # near-simultaneous requests): the second waits here until the first
+    # commits, then its dedup check below sees the first one's entry
+    # instead of both completing — on the todo path, the loser would
+    # otherwise hit points_entries' unique todo_item_id and 500.
+    await db.execute(select(Task.id).where(Task.id == task.id).with_for_update())
+
+    if not (force or force_daily_cap):
+        recent = await db.execute(
+            _points_entry_query()
+            .where(
+                PointsEntry.household_user_id == user.id,
+                PointsEntry.task_id == task.id,
+                PointsEntry.earned_at >= func.now() - NFC_DEDUP_WINDOW,
+            )
+            .order_by(PointsEntry.earned_at.desc())
+            .limit(1)
+        )
+        previous = recent.scalar_one_or_none()
+        if previous is not None:
+            return NfcCompletion(
+                entry=previous, kind=previous.source.value, duplicate=True
+            )
+
+    todo = await _open_todo_for_task(db, task.id, user, mine_or_free=True)
+    if todo is not None:
+        await complete_todo(db, todo, user)
+        result = await db.execute(
+            _points_entry_query().where(PointsEntry.todo_item_id == todo.id)
+        )
+        return NfcCompletion(entry=result.scalar_one(), kind="todo")
+
+    held = await _open_todo_for_task(db, task.id, user, mine_or_free=False)
+    held_by = held.assigned_to.display_name if held and held.assigned_to else None
+    if not force and await is_chain_child(db, task.id):
+        raise NfcCompletionError(
+            "chain_child",
+            f'"{task.name}" is a chained task with no open todo for you',
+            held_by=held_by,
+        )
+    done_today = await _completions_today_count(db, task.id)
+    if not force_daily_cap and done_today >= task.times_per_day:
+        raise NfcCompletionError(
+            "daily_cap",
+            f'"{task.name}" has already been completed {done_today}x today',
+            done_today=done_today,
+            held_by=held_by,
+        )
+    entry = await complete_task(
+        db, task, user, force=force, force_daily_cap=force_daily_cap
+    )
+    return NfcCompletion(entry=entry, kind="task")

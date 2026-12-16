@@ -23,3 +23,21 @@ dev = [
     "pytest-asyncio>=0.24",
     "httpx>=0.27",
 ]
+
+# ruff >= 0.16's default rule set includes flake8-bugbear, whose B008
+# ("function call in argument default") flags every FastAPI
+# `Depends(...)`/`Query(...)` parameter — the framework's intended
+# pattern, not a bug. Marking these immutable silences only that false
+# positive; every other default rule still applies.
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = [
+    "fastapi.Depends",
+    "fastapi.Query",
+    "fastapi.Path",
+    "fastapi.Body",
+    "fastapi.File",
+    "fastapi.Form",
+    "fastapi.Security",
+    # Returns a dependency callable; only ever used as Depends(require_role(...)).
+    "shared.auth.require_role",
+]

@@ -127,6 +127,9 @@ function openNotificationPanel() {
         <h2>${escapeHtml(t("notif.title"))}</h2>
         <button class="btn btn-icon btn-ghost" id="notif-panel-close" aria-label="${escapeHtml(t("common.close"))}">${icons.close}</button>
       </div>
+      <div id="notif-panel-takeover-section" class="section-heading hidden">
+        <h2>${escapeHtml(t("notif.takeover_requests"))}</h2>
+      </div>
       <div id="notif-panel-takeover" class="stack"></div>
       <div id="notif-panel-plain-section" class="section-heading" style="margin-top: var(--space-4);">
         <h2>${escapeHtml(t("notif.recent"))}</h2>
@@ -182,13 +185,23 @@ async function renderPanelList(overlay, { initial = false } = {}) {
     return;
   }
   await refreshNotificationBadge();
-  renderTakeoverSection(overlay, takeoverRoot, incoming);
+  renderTakeoverSection(overlay, takeoverRoot, incoming, { panelEmpty: notifications.length === 0 });
   renderPlainSection(overlay, plainRoot, notifications);
 }
 
-function renderTakeoverSection(overlay, root, incoming) {
+// "Nothing new" is the empty state for the WHOLE panel, so it's only
+// shown when the Recent list below is empty too — it used to render
+// whenever there were no takeover requests, i.e. almost always, sitting
+// headingless right above a list of unread notifications and
+// contradicting it. With requests present the section gets its own
+// heading, so it reads as distinct from Recent.
+function renderTakeoverSection(overlay, root, incoming, { panelEmpty }) {
+  const sectionHeader = overlay.querySelector("#notif-panel-takeover-section");
+  sectionHeader.classList.toggle("hidden", incoming.length === 0);
   if (incoming.length === 0) {
-    root.innerHTML = `<div class="empty-state">${icons.bell}<p style="margin-top: var(--space-2);">${escapeHtml(t("notif.nothing_new"))}</p></div>`;
+    root.innerHTML = panelEmpty
+      ? `<div class="empty-state">${icons.bell}<p style="margin-top: var(--space-2);">${escapeHtml(t("notif.nothing_new"))}</p></div>`
+      : "";
     return;
   }
 

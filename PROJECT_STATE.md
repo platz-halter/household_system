@@ -781,6 +781,18 @@ Status legend: ✅ done & tested · 🟡 partial/known gaps · ⬜ not started
   compose profiles.
 - ✅ Dockerfiles for all three backends, using a shared `entrypoint.sh`
   (`alembic upgrade head` → `uvicorn`).
+- 🟡 Linting: ruff (`>=0.7`, unpinned) 0.16+ enables bugbear/pyupgrade/
+  isort by default, so `uv run ruff check .` reported 338 errors. The
+  root `pyproject.toml` now marks FastAPI's `Depends`/`Query`/… and
+  `shared.auth.require_role` immutable for B008 (173 false positives
+  gone). ~165 auto-fixable style hits (UP007/UP035/I001) remain, plus
+  RUF100/F401/PIE790 in a few `env.py` files and the already-applied,
+  empty `7a61de3132a4_add_barcode_to_items` storage migration (leave
+  that one alone — applied migrations aren't edited). `ruff format
+  --check` would reformat 34 files. Not cleaned up yet.
+- ✅ Removed `storage/backend/migrations/migrations/`, a stray nested
+  copy of the migrations dir (from `ece3ebb`) that alembic never used
+  (`alembic check` passed without it).
 
 ## Shared package (`shared`)
 
@@ -1210,6 +1222,11 @@ Status legend: ✅ done & tested · 🟡 partial/known gaps · ⬜ not started
 
 ## Storage service — frontend
 
+- ✅ Same router and sheet fixes as household (scroll reset and
+  closing open sheets/lightboxes on route change; sticky sheet header;
+  no page scroll behind a sheet). Overview's sort `<select>` no longer
+  clips its label on a narrow phone: below 400px the Filter button
+  shrinks to its content instead of taking half the row.
 - ✅ Vanilla HTML/CSS/JS, no build step, clean path-based routing (see
   its own entry below for the switch away from hash-based routing).
 - ✅ Black-and-white theme with semantic accent colors
@@ -2595,8 +2612,61 @@ Status legend: ✅ done & tested · 🟡 partial/known gaps · ⬜ not started
 - ✅ **Manual (non-repeating) tasks, and pinning extended to every recurrence.** `Recurrence.manual` — no automatic occurrence at all; the only way an instance is created is a deliberate action (an Event Group trigger, a chain spawn, or the Board's "From task" picker). `crud.complete_task` originally rejected completing one directly with a 409 and no `force` override (unlike the chain-child rejection beside it); a later round lifted that specifically for Home's direct-completion path on explicit user request ("allow manual completion of manual tasks from the home screen... even if they aren't assigned to an event group or chain") — a `manual` task with no event-group/chain instance of its own would otherwise be permanently uncompletable from Home. The event-group/chain-spawned-todo completion path (`complete_todo`) is unaffected either way, since it never called `complete_task` to begin with. **`Task.recurrence` converted from a Postgres enum to a plain `String`** (migration `a74f9c9fa5ed`, hand-written — autogenerate omitted the `USING recurrence::text` cast and left a now-invalid enum-typed default in place; the generated file needed the default dropped first, the cast added, the default reset to plain `'daily'`, and the orphaned `task_recurrence` type dropped, in that order) — same precedent `EventGroup.schedule_recurrence` already set, trading one `ALTER TYPE ... ADD VALUE` migration now for never needing that dance again. `Recurrence` stayed a normal Python `(str, Enum)`, so no `crud.py` comparison code needed to change; empirically verified live (a scratch write through the real async ORM, not just reasoned about) that this doesn't hit the Python 3.11+ `str(enum_member)` formatting change some other mixed-in str enums fall into — the stored value really is `"weekly"`, never `"Recurrence.weekly"`. **Caught in review, not live**: the sweep's old `Task.recurrence != Recurrence.daily` filter would have let `manual` through, and `_task_period`'s weekly-or-else-monthly fallback would have then auto-swept a REAL `TaskAssignment` for every `manual` task once a month — exactly the "gets automatically created" behavior this recurrence exists to not have. Fixed with an explicit `Task.recurrence.in_([Recurrence.weekly, Recurrence.monthly])` allow-list. Pinning (see the entry above) was originally weekly/monthly-only, with `daily` auto-cleared — that restriction is now lifted on explicit request: a pin on a `daily`/`manual` task shows as a badge and still routes any todo CREATED from that task to the pinned person (the exact same `CandidateTodo.pinned_user_id` path a weekly/monthly task's own spawned todos already used — no new code needed for this half), but does not restrict who can tap "complete" on a `daily` task from Home; offered as a follow-up in this round's report rather than built. `home.js` originally filtered `manual` tasks out of its own "All tasks" list client-side — a later round reversed this on explicit user request ("Manual tasks should appear in Home All tasks"), since direct Home completion (above) needs them visible there too; the Board/Event-Group-root/chain-link pickers still reuse the same unfiltered `GET /tasks` endpoint, now for the same reason rather than a different one. Board's New Todo form now prefills "Request from" with a picked task's pinned owner, if assignable — convenience only, since left on "Anyone" it still reaches them eventually via the sweep, just with a visible `CLAIM_WINDOW` delay that otherwise looks broken. **Live-verified end to end**: a manual task created via the API; still returned by `GET /tasks` (for the pickers) but absent from Home's rendered list and present on the Tasks page and the Board's "From task" picker (checked by reading actual rendered DOM text, not just the API response); direct completion returned 409; a real balancer run created no `TaskAssignment` for it; pinning it then triggering an Event Group with it as the one root assigned the spawned todo straight to the pinned person, and completing THAT todo (not the task) succeeded normally; a daily task created with a pin kept it through a daily→weekly→daily recurrence round-trip. Also this round: reworded the Tasks page's German "Event Groups" info box (the previous wording used "Ein Tipp," the noun for a piece of advice, where "Ein Antippen"/"tippen" — tapping — was meant; also corrected to a proper closing „…" quote instead of a plain `"` within that one string) and removed the now-redundant description paragraphs under the Admin panel's "Timezone" and "Default language for new users" headings (both self-explanatory from their own heading + control). **Flagged, not fixed**: the straight-`"`-as-closing-quote mismatch found in that one string is systemic across `de.js` and `household_service/i18n.py` — every other German string with embedded quotes has the same issue (proper „ opening, plain `"` instead of „…" closing) — left alone everywhere else since only the one string was actually asked to be reworded; a dedicated typography pass across both files is its own, separate task. Cleaned up all test fixtures afterward; `HouseholdSettings.default_language` checked again at the end and found unchanged (`"en"`, as left at the start of this round) — the mystery reset noted in the entry above has not recurred.
 - ✅ **Multi-language support (English/German), backend half.** `household_service/i18n.py` — a flat `dict[str, dict[Lang, str]]` plus `t(lang, key, **params) -> str`, English-fallback for a present-but-missing language, `KeyError` for a genuinely unknown key. Two call sites, each with its own "whose language" rule (documented in the module's own docstring): all 8 `crud._notify()` call sites (chain-task spawn, chore request, reassign, takeover requested/responded, weekly nudge, new report, scheduled-event-group creation) render in the RECIPIENT's `HouseholdUser.preferred_language`; `reports.py`'s PDF generation renders in the household's shared `HouseholdSettings.default_language` instead, including German-idiomatic date (`06.10.2026`) and decimal-comma (`12,50 EUR`) formatting via new `_fmt_date`/`_fmt_datetime`/`_fmt_amount` helpers — not just string lookups. `HouseholdUser.preferred_language` (`String(5)`, default `"en"`) and `HouseholdSettings.default_language` (same type/default) added via migration `59982065edd0` — both plain non-FK columns with `server_default`, applied and round-tripped (`upgrade` → `downgrade` → `upgrade` → `alembic check`) cleanly on the first attempt, no FK-naming fix-up needed this time. `crud.get_or_create_household_user` seeds a brand-new row's `preferred_language` from the admin-configured `default_language` at creation time only — changing the admin default afterward is deliberately **not retroactive** (same reasoning as every other per-user default this service has). New `PATCH /me/language` route, `can_read`-gated (not `can_write` like the broader `PATCH /me`) so a viewer can set their own language even though they can't touch `display_name`/`on_break`. `household/backend/tests/test_i18n.py` (5 tests): every key has both languages, no empty translations, `{param}` placeholders match between `en`/`de` for every key (a mistyped placeholder in just one language would otherwise only surface as a live `KeyError` for that language's recipients), substitution correctness, and the unknown-language fallback chain. Caught and fixed by an advisor review before this was called done: a `chain_task.body` German string that read as "parent already done" when chain children now spawn at the parent's CREATION, not completion (see "Chained tasks" above) — reworded to the same neutral "After: X" framing English already used. Smoke-tested `generate_report_pdf` directly (English, German, and the empty-rows/no-rate branch) against a scratch `REPORTS_DIR` outside the container, all three render without error. Live-verified end to end against the running backend+frontend together — see the frontend entry below for the full verification narrative (both halves were verified in the same pass, logged-in as real throwaway accounts, not just unit tests).
 
+- ✅ **NFC tags — tap a sticker to complete a task** (2026-12-16, not yet live-deployed). `NfcTag` (`nfc_tags`: random `code` from `secrets.token_urlsafe(9)`, unique-indexed; `task_id` FK `ON DELETE CASCADE`; optional `label`; migration `b5e2c7a91d04`, hand-written since no stack was running, then applied from scratch on a throwaway Postgres and `alembic check`-clean). A tag only stores the URL `{origin}/nfc/{code}`, so any phone opens the app on tap with nothing installed beyond the PWA. Random code rather than the task id, so a lost/misused sticker can be revoked without touching the task; several tags per task allowed. Routes: `GET`/`POST /tasks/{id}/nfc-tags`, `DELETE /nfc-tags/{id}` (all `can_admin`), `GET /nfc/{code}` (`can_read`, resolves to the task), `POST /nfc/{code}/complete` (`can_write`; a POST on purpose so a link preview/prefetch can never log anything). `crud.complete_via_nfc` resolution order: (1) swallow a repeat by the same user for the same task within `NFC_DEDUP_WINDOW` (45s — NFC readers commonly fire twice) and return the earlier entry with `duplicate: true`, skipped when an override is being sent; (2) an open Board todo representing the task (`source_task_id`, or `chain_link.child_task_id` for a chain child) that's assigned to the tapper, or unassigned and not excluding them, gets completed via `complete_todo` — without this a tap would double-count the occurrence and leave the todo open, and a chain-child task ("Empty dishwasher") couldn't be tapped at all; (3) otherwise `complete_task`, same as Home's button. Refusals come back as 409 with a structured `detail` (`code`: `inactive`/`chain_child`/`daily_cap`, plus `done_today` and `held_by` — the name of whoever holds an open todo for it, if someone else does) so the tap screen can offer the same informed overrides Home has (`force`/`force_daily_cap` on `NfcCompleteRequest`). **`DELETE /points/{id}` now also undoes a todo completion**, but only the caller's own (400 otherwise, even for an admin): `crud.delete_points_entry` puts the TodoItem back to `open` and clears `completed_by`/`completed_at` (a takeover request `complete_todo` cancelled is not restored). Built for the tap screen's Undo; Stats' Recent-activity trash button still only shows for task-sourced entries. **Verified** with an httpx/ASGI script against that throwaway database (21 checks, roles enforced): non-admin tag creation 403, viewer tap 403, unknown/deleted code 404, plain tap, duplicate read, daily cap 409 + override, task undo, chain child without a todo → `chain_child`, with the todo held by someone else → `chain_child` + `held_by`, holder's tap completes the todo (`kind: todo`), a non-completer can't undo it, the completer's undo reopens it, and tags cascade away with their task.
+
 ## Household service — frontend
 
+- ✅ Self-service removal of your own completions in Stats' "Recent
+  activity": `DELETE /points/{entry_id}` is now `can_write` instead of
+  `can_admin`. An admin can still remove anyone's entry; any other user
+  only their own (403 otherwise). Still only for a direct task
+  completion (`source == task`); a todo completion stays non-removable
+  for the same reason as before. `stats.js` shows the trash button on
+  your own rows (all rows for an admin), with its own confirm text for
+  your own entry, and refreshes the heatmap afterward too. Not tested
+  against a live stack yet.
+- ✅ Undoing a direct completion now also removes the chain todos it
+  posted that are still open (`crud.delete_points_entry`, via
+  `_hard_delete_todos`). Before, `spawned_by_entry_id` (`ON DELETE SET
+  NULL`) left them on the Board, and completing the task again posted a
+  second set beside them. Matters more now that any user can undo their
+  own. A chain todo someone already completed or cancelled is kept.
+  Verified against a throwaway migrated database (old code: open child
+  left behind; new code: open child gone, completed one kept, re-
+  completion posts exactly one fresh set). Both confirm texts mention it.
+- ✅ Mobile review fixes (checked in the browser at 320/360/390px and on
+  desktop):
+  - Route changes reset scroll to the top (a page used to open at the
+    previous page's offset — e.g. Settings halfway down after Stats).
+  - Route changes close any open sheet (`router.js`'s
+    `closeOpenOverlays()`, by clicking its backdrop so its own cleanup
+    runs). The phone's back gesture used to change the page underneath
+    while the sheet stayed open on top. The router marks these closes
+    (`data-closed-by-route`), so the New Task wizard keeps its draft
+    for them — only a deliberate X/backdrop tap discards it (checked in
+    the browser). Trade-off: with `history.scrollRestoration =
+    "manual"`, going back also lands at the top of the page, not where
+    you were.
+  - Notification panel: "Nothing new" only when the whole panel is
+    empty; it used to sit above a list of unread notifications whenever
+    there were no takeover requests. The takeover section has its own
+    heading when it has rows (`notif.takeover_requests`).
+  - Home no longer scrolls sideways at 320px (`.search-bar` and its
+    input get `min-width: 0`).
+  - Sheets: sticky header (title/close button stay visible on long
+    steps of the task wizard), and the page behind an open sheet no
+    longer scrolls.
+  - Board: "by {name}" stays on one line (ellipsis + full-text
+    `title`) instead of breaking after "by".
+  - Edit task's chain-tasks explanation (`tasks.chain_tasks_desc`, en
+    and de) described the old completion-time spawning only; now says
+    chain tasks are posted when a todo is created, or on completion for
+    a task completed directly from Home.
+- ✅ Board's blue event group chip no longer wraps its text inside the
+  pill when there's room: `.list-row-meta > .badge` is
+  `flex-shrink: 0; white-space: nowrap`, so a chip moves to the next
+  line whole if it has to. The event badge also uses `.badge-truncate`,
+  so a name longer than the whole row gets an ellipsis.
 - ✅ Built on the same vanilla HTML/CSS/JS conventions as
   `storage/frontend` — `css/tokens.css` is kept in lockstep (same
   black-and-white palette, dark theme, spacing/radius/shadow tokens),
@@ -3563,6 +3633,8 @@ Status legend: ✅ done & tested · 🟡 partial/known gaps · ⬜ not started
   too — fixed here at the same time, with the same small label-key
   lookup; see storage's own entry for the full writeup.
 
+- ✅ **NFC tap screen + tag manager** (2026-12-16; syntax-checked and locale-key parity checked only — **not yet clicked through in a browser or tried with a real tag**). `js/nfc.js`. `/nfc/<code>` is the router's only prefix-matched route (`NFC_ROUTE` in `router.js`). `renderNfc` immediately `replaceState`s the URL to `/home` (a refresh, PWA resume, or Back must never complete twice), waits for `groupRoleMapReady()` (so a custom-named Authentik group isn't mistaken for a viewer), resolves the tag, POSTs silently, and shows a result card: points + "Undo" (`DELETE /points/{id}`, then "Complete again"), or for a 409 the reason plus "Complete anyway"/"Log it anyway" (re-POST with `force`/`force_daily_cap`), and "{name} currently has it on the Board" when `held_by` is set. `ApiError` gained a `detail` field for that structured 409. **Logged-out tap**: `router.js` parks the path in `localStorage` (`hs-pending-nfc`, 10-minute TTL so an abandoned tap can't fire at some later login); `main.js` (after the Authentik callback) and `login.js` (after local login) resume it via `takePendingNfcPath()` instead of going to `/home`; the tap screen also keeps it parked across its own POST, so an expired-session 401 mid-tap resumes after re-login. Tag management: admin-only "NFC tags" block at the bottom of the task edit wizard's page 3 (`nfcTagsSectionHtml`/`initNfcTagsSection`) — create with an optional label, copy the tag URL, delete (confirm dialog), and "Write" via Web NFC's `NDEFReader.write` where it exists (Chrome on Android only; not auto-fired after create, since `write()` needs a fresh user gesture). en/de keys under `nfc.*`. **Platform caveat**: on iPhone a tag opens in Safari, not the home-screen PWA, and the two don't share storage — each person logs in once in Safari; Android Chrome normally hands the URL to the installed PWA.
+
 ## Authentication & permissions (cross-cutting)
 
 - ✅ Both local (HS256) and Authentik (RS256) tokens verified at all
@@ -3698,11 +3770,15 @@ Status legend: ✅ done & tested · 🟡 partial/known gaps · ⬜ not started
 1. The scheduler (`household_service/scheduler.py`) now has two tenants
    (the weekly nudge, the balancing run). Still built generically — reach
    for it before hand-rolling another background loop.
-2. Household frontend was built but only functionally tested (jsdom +
-   real HTTP calls, no real browser available in that session) — worth
-   an actual visual pass in a browser, especially the activity heatmap,
-   Web Push permission prompt/toggle, and mobile layout at narrow
-   widths.
+2. A browser pass of both frontends was done 2026-11-17 (Chrome,
+   desktop + 320/360/390px, light and dark; fixes listed under each
+   frontend's section). Narrow widths were emulated in a same-origin
+   iframe (the window couldn't be resized), so still untested: a real
+   touch device (swipe/back gesture, the mobile address bar's effect
+   on `100vh`, safe-area insets) and the Web Push permission
+   prompt/toggle. On narrow screens the stacked FABs can still cover
+   a row's complete button until you scroll — inherent to the FAB
+   pattern, left as is.
 3. Optional smaller gap: "remove photo" on Storage items (Household's
    equivalent control already exists, see its own entry above). (Clean
    URL routing and the PWA manifest both shipped this session — see

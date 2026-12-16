@@ -7,6 +7,7 @@ import { initNotificationInbox } from "./notifications.js";
 import { t, applyStaticTranslations, syncLocaleFromServer } from "./i18n.js";
 import { installScrollHideFab } from "./util.js";
 import { initInstallPrompt } from "./installPrompt.js";
+import { takePendingNfcPath } from "./nfc.js";
 
 // index.html's inline head script already applies the theme before first
 // paint to avoid a flash; this just keeps the two in sync in case the
@@ -44,7 +45,14 @@ async function boot() {
   // Not navigate() — the router's click/popstate listeners aren't
   // attached yet, and startRouter()'s own initial render below would
   // then render a second time on top of this one.
-  if (loggedIn) {
+  // Back to a tapped NFC tag, if logging in (or a reload) interrupted
+  // one (see nfc.js) — only from where a login or reload lands, never
+  // over a deliberate deep link such as a push notification's /board.
+  const landing = ["/", "/home"].includes(window.location.pathname);
+  const pendingNfc = isAuthenticated() && (loggedIn || landing) ? takePendingNfcPath() : null;
+  if (pendingNfc) {
+    window.history.replaceState({}, "", pendingNfc);
+  } else if (loggedIn) {
     window.history.replaceState({}, "", "/home");
   }
 

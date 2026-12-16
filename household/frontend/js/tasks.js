@@ -9,6 +9,7 @@ import { openTriggerConfirmModal } from "./eventGroups.js";
 import { escapeHtml, escapeAttr, showSkeletonAfterDelay, WEEKDAY_LABELS, wireToggle, isToggleOn } from "./util.js";
 import { t, getLocale } from "./i18n.js";
 import { invalidateAllTasksCache } from "./home.js";
+import { nfcTagsSectionHtml, initNfcTagsSection } from "./nfc.js";
 
 const HB = CONFIG.HOUSEHOLD_BASE;
 
@@ -584,7 +585,8 @@ function taskRow(task, container, writable) {
 // clear an in-progress New Task draft when the user explicitly walks
 // away from it, so a later "New Task" doesn't keep re-offering a draft
 // they already dismissed — while a forced session-expiry redirect (no
-// cleanup JS runs at all) still leaves the draft intact either way.
+// cleanup JS runs at all) or a route change (router.js closes open
+// overlays with `data-closed-by-route` set) still leaves it intact.
 function openModalShell(titleText, { onDismiss, extraHeaderHtml = "" } = {}) {
   const overlay = document.createElement("div");
   overlay.className = "modal-overlay";
@@ -603,7 +605,10 @@ function openModalShell(titleText, { onDismiss, extraHeaderHtml = "" } = {}) {
   document.body.appendChild(overlay);
   const close = () => overlay.remove();
   const dismiss = () => {
-    onDismiss?.();
+    // router.js's closeOpenOverlays() also closes through this backdrop
+    // click on a route change — not the user walking away from the
+    // draft, so keep it (same as a forced session-expiry redirect).
+    if (!overlay.dataset.closedByRoute) onDismiss?.();
     close();
   };
   overlay.querySelector("#modal-close").addEventListener("click", dismiss);
@@ -1486,6 +1491,7 @@ async function openTaskModal(container, writable, task = null) {
           ${icons.plus}<span>${escapeHtml(t("tasks.add_chain_task_btn"))}</span>
         </button>
       </div>
+      ${isAdmin() ? nfcTagsSectionHtml() : ""}
     </div>`
         : ""
     }
@@ -1628,6 +1634,9 @@ async function openTaskModal(container, writable, task = null) {
 
   if (task) {
     initChainLinksSection(body, task, writable);
+    // Admin-only, like the routes behind it — the section's markup is
+    // only rendered for an admin, so this is a no-op for anyone else.
+    if (isAdmin()) initNfcTagsSection(body, task);
   }
 
   async function doSave() {

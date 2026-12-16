@@ -334,6 +334,45 @@ class PointsEntryOut(BaseModel):
         )
 
 
+class NfcTagIn(BaseModel):
+    label: str | None = Field(default=None, max_length=100)
+
+
+class NfcTagOut(BaseModel):
+    id: int
+    code: str
+    task_id: int
+    label: str | None
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class NfcTagTaskOut(BaseModel):
+    """What a tag points at, shown on the tap screen while it completes."""
+
+    task_id: int
+    task_name: str
+    points: int
+    active: bool
+
+
+class NfcCompleteRequest(BaseModel):
+    # The same two informed overrides TaskCompleteRequest has — sent only
+    # from the tap screen's "Complete anyway" button, after it showed why
+    # the plain tap was refused (see crud.complete_via_nfc).
+    force: bool = False
+    force_daily_cap: bool = False
+
+
+class NfcCompletionOut(BaseModel):
+    kind: Literal["task", "todo"]
+    # True when this tap was a duplicate read swallowed by
+    # crud.NFC_DEDUP_WINDOW — `entry` is the earlier completion.
+    duplicate: bool
+    entry: PointsEntryOut
+
+
 class LeaderboardEntry(BaseModel):
     user: HouseholdUserBrief
     total_points: int

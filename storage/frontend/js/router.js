@@ -71,9 +71,31 @@ async function handleRoute() {
     return;
   }
 
+  closeOpenOverlays();
   updateChrome(path, route.chrome);
   const app = document.getElementById("app");
+  // Each page only replaces #app's innerHTML, so without this the new
+  // page inherits whatever scroll offset the previous one was left at.
+  window.scrollTo(0, 0);
   await route.render(app);
+}
+
+// Modals/lightboxes are appended to <body>, outside #app, so a route
+// change (most commonly the phone's back gesture — a popstate) used to
+// swap the page underneath while the previous page's sheet stayed open
+// on top. Every overlay here already closes on a click on its own
+// backdrop, running its own cleanup (e.g. resolving a pending confirm)
+// — so trigger exactly that instead of just deleting the node.
+// remove() is only a fallback. Same as household's router.js.
+function closeOpenOverlays() {
+  document.querySelectorAll("body > .modal-overlay, body > .lightbox-overlay").forEach((overlay) => {
+    // Lets an overlay tell a route-driven close apart from the user
+    // walking away (tasks.js's wizard keeps its New Task draft for this
+    // one, e.g. a back gesture or a push-notification tap mid-draft).
+    overlay.dataset.closedByRoute = "1";
+    overlay.click();
+    if (overlay.isConnected) overlay.remove();
+  });
 }
 
 // Intercepts a click on any internal <a href="/..."> so it's a client-side
@@ -119,6 +141,9 @@ export function refreshCurrentRoute() {
 }
 
 export function startRouter() {
+  // handleRoute() resets scroll itself; the browser's own back/forward
+  // restoration would otherwise fight it.
+  if ("scrollRestoration" in history) history.scrollRestoration = "manual";
   window.addEventListener("popstate", handleRoute);
   document.addEventListener("click", onDocumentClick);
   handleRoute();

@@ -6,6 +6,7 @@ import { renderStats } from "./stats.js";
 import { renderTasks } from "./tasks.js";
 import { renderSettings } from "./settings.js";
 import { renderAdmin } from "./admin.js";
+import { renderNfc, isNfcPath, rememberPendingNfcPath } from "./nfc.js";
 
 const DEFAULT_PATH = "/home";
 
@@ -18,6 +19,11 @@ const routes = {
   "/settings": { render: renderSettings, requiresAuth: true, chrome: true },
   "/admin": { render: renderAdmin, requiresAuth: true, chrome: true, adminOnly: true },
 };
+
+// /nfc/<code> — what a tapped NFC tag opens (see nfc.js). The only route
+// with a path parameter, so it's matched by prefix instead of living in
+// the exact-match table above.
+const NFC_ROUTE = { render: renderNfc, requiresAuth: true, chrome: true };
 
 // Strips a trailing slash (except the bare root) so "/board/" and
 // "/board" resolve to the same route — easy to end up with a trailing
@@ -67,9 +73,12 @@ function updateChrome(path, chrome) {
 
 async function handleRoute() {
   const path = currentPath();
-  const route = routes[path] || routes[DEFAULT_PATH];
+  const route = isNfcPath(path) ? NFC_ROUTE : routes[path] || routes[DEFAULT_PATH];
 
   if (route.requiresAuth && !isAuthenticated()) {
+    // A tag tapped while logged out: park it so login.js/main.js can
+    // come back and finish it (both logins would otherwise land on /home).
+    if (isNfcPath(path)) rememberPendingNfcPath(path);
     navigate("/login", { replace: true });
     return;
   }
@@ -96,9 +105,35 @@ async function handleRoute() {
     }
   }
 
+  closeOpenOverlays();
   updateChrome(path, route.chrome);
   const app = document.getElementById("app");
+  // Each page only replaces #app's innerHTML, so without this the new
+  // page inherits whatever scroll offset the previous one was left at
+  // (e.g. Stats scrolled down → tap the gear → Settings opens halfway
+  // down, or at its very bottom if it's shorter).
+  window.scrollTo(0, 0);
   await route.render(app);
+}
+
+// Modals/sheets are appended to <body>, outside #app, so a route change
+// (most commonly the phone's back gesture — a popstate — which people
+// use to dismiss a sheet) used to swap the page underneath while the
+// previous page's sheet stayed open on top of it. Every overlay in this
+// app already closes on a click on its own backdrop, running its own
+// cleanup (resolving a pending confirm, dropping a keydown listener,
+// a wizard's onDismiss) — so trigger exactly that, rather than just
+// deleting the DOM node and skipping all of it. remove() is only a
+// fallback for an overlay that somehow didn't close itself.
+function closeOpenOverlays() {
+  document.querySelectorAll("body > .modal-overlay, body > .lightbox-overlay").forEach((overlay) => {
+    // Lets an overlay tell a route-driven close apart from the user
+    // walking away (tasks.js's wizard keeps its New Task draft for this
+    // one, e.g. a back gesture or a push-notification tap mid-draft).
+    overlay.dataset.closedByRoute = "1";
+    overlay.click();
+    if (overlay.isConnected) overlay.remove();
+  });
 }
 
 // Intercepts a click on any internal <a href="/..."> so it's a client-side
@@ -134,6 +169,10 @@ function onDocumentClick(event) {
 }
 
 export function startRouter() {
+  // handleRoute() resets scroll itself; the browser's own back/forward
+  // restoration would otherwise fight it (restoring an offset from
+  // before #app was re-rendered with different content).
+  if ("scrollRestoration" in history) history.scrollRestoration = "manual";
   window.addEventListener("popstate", handleRoute);
   document.addEventListener("click", onDocumentClick);
   handleRoute();

@@ -1001,3 +1001,28 @@ class Notification(Base):
     )
 
     household_user: Mapped[HouseholdUser] = relationship()
+
+
+class NfcTag(Base):
+    """A physical NFC sticker/card bound to one Task. The tag itself only
+    stores a URL (`{origin}/nfc/{code}`), so any phone can read it with no
+    app open — the logged-in user on that phone is who gets credited (see
+    crud.complete_via_nfc). `code` is random, not the task id, so a lost
+    or misused sticker can be revoked (delete the row) without touching
+    the task, and a task can have more than one tag (two bathrooms, one
+    "Clean bathroom" task). CASCADE on the task: a tag for a deleted task
+    has nothing left to complete."""
+
+    __tablename__ = "nfc_tags"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id", ondelete="CASCADE"))
+    # Free-text note for telling several tags of one task apart
+    # ("upstairs", "kitchen fridge") — purely a label.
+    label: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    task: Mapped[Task] = relationship()

@@ -450,7 +450,34 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: var(--space-4);
+  /* Sticky, so the title and close button stay reachable on a long
+     sheet (the task wizard, Add item) instead of scrolling away with
+     the content. The negative margins + matching padding stretch its
+     background over .modal's own padding, so content scrolling under
+     it is fully covered rather than peeking out at the sides/top.
+     Net spacing below it is unchanged (space-2 padding + space-2
+     margin = the old space-4 margin). */
+  position: sticky;
+  top: calc(-1 * var(--space-5));
+  z-index: 2;
+  background: var(--color-bg);
+  margin: calc(-1 * var(--space-5)) calc(-1 * var(--space-5)) var(--space-2);
+  padding: var(--space-5) var(--space-5) var(--space-2);
+}
+
+/* Scroll lock while any overlay is open: without it, a swipe that hits
+   the end of a sheet's own scroll chained through to the page behind
+   it (very visible on a phone). overscroll-behavior stops the chaining
+   from the sheet itself; the :has() rule stops the page scrolling
+   directly (e.g. a swipe on the dimmed backdrop). */
+.modal { overscroll-behavior: contain; }
+/* Phone widths only (same 560px breakpoint as the bottom-sheet layout):
+   on desktop, hiding <body>'s overflow removes the scrollbar and shifts
+   the whole page ~15px sideways when a sheet opens; there,
+   overscroll-behavior above already stops the chaining. */
+@media (max-width: 559px) {
+  body:has(> .modal-overlay),
+  body:has(> .lightbox-overlay) { overflow: hidden; }
 }
 
 .modal-header h2 {
@@ -622,4 +649,12 @@
   justify-content: center;
   font-weight: 700;
   flex-shrink: 0;
+}
+
+/* Overview toolbar on a narrow phone: the Filter button and sort
+   <select> split the row 50/50, which clipped the select's label
+   ("Name (A–Z)") once the filter panel's scrollbar took some width.
+   Below this width the Filter button shrinks to its content instead. */
+@media (max-width: 400px) {
+  #filter-toggle { flex: 0 0 auto; }
 }

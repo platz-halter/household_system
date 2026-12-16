@@ -5,6 +5,7 @@ import { navigate } from "./router.js";
 import { refreshNotificationBadge } from "./notifications.js";
 import { t, syncLocaleFromServer } from "./i18n.js";
 import { escapeHtml } from "./util.js";
+import { takePendingNfcPath } from "./nfc.js";
 
 export function renderLogin(container) {
   container.innerHTML = `
@@ -60,7 +61,8 @@ export function renderLogin(container) {
     submitBtn.textContent = t("login.submitting");
     try {
       await login(username, password);
-      navigate("/home");
+      // Back to a tapped NFC tag, if logging in interrupted one.
+      navigate(takePendingNfcPath() || "/home");
       // No full page reload happens here (unlike the Authentik redirect
       // flow), so the bell's own canWrite() check never gets re-run
       // until its next poll — nudge it now instead of waiting up to

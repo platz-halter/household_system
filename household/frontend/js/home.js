@@ -608,9 +608,8 @@ async function refreshTaskList(container, selection, writable) {
       // that this list is for ad-hoc "tap to complete anytime" tasks.
       // Now shown instead, now that manual is the default for a new
       // task (see openTaskModal) — being invisible here made a freshly
-      // created manual task look like it vanished. taskRow() below
-      // still withholds the complete button/selection checkbox for one,
-      // since the backend rejects completing it directly either way.
+      // created manual task look like it vanished. It gets the normal
+      // complete button too — see taskRow() below.
       allTasksCache = await api.get(`${HB}/tasks?active=true`);
     } catch {
       cancelSkeleton();

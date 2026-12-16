@@ -151,6 +151,11 @@
 /* --- Search bar --- */
 
 .search-bar {
+  /* min-width: 0 (here and on the input) lets the bar actually shrink
+     inside a flex row — at its default `auto`, the <input>'s intrinsic
+     width propped it open and pushed Home's select-toggle button off a
+     320px screen, giving the whole page a horizontal scroll. */
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -164,6 +169,8 @@
   border: none;
   background: transparent;
   flex: 1;
+  min-width: 0;
+  width: 100%;
   font-size: var(--font-size-md);
   color: var(--color-text);
 }
@@ -426,7 +433,34 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: var(--space-4);
+  /* Sticky, so the title and close button stay reachable on a long
+     sheet (the task wizard, Add item) instead of scrolling away with
+     the content. The negative margins + matching padding stretch its
+     background over .modal's own padding, so content scrolling under
+     it is fully covered rather than peeking out at the sides/top.
+     Net spacing below it is unchanged (space-2 padding + space-2
+     margin = the old space-4 margin). */
+  position: sticky;
+  top: calc(-1 * var(--space-5));
+  z-index: 2;
+  background: var(--color-bg);
+  margin: calc(-1 * var(--space-5)) calc(-1 * var(--space-5)) var(--space-2);
+  padding: var(--space-5) var(--space-5) var(--space-2);
+}
+
+/* Scroll lock while any overlay is open: without it, a swipe that hits
+   the end of a sheet's own scroll chained through to the page behind
+   it (very visible on a phone). overscroll-behavior stops the chaining
+   from the sheet itself; the :has() rule stops the page scrolling
+   directly (e.g. a swipe on the dimmed backdrop). */
+.modal { overscroll-behavior: contain; }
+/* Phone widths only (same 560px breakpoint as the bottom-sheet layout):
+   on desktop, hiding <body>'s overflow removes the scrollbar and shifts
+   the whole page ~15px sideways when a sheet opens; there,
+   overscroll-behavior above already stops the chaining. */
+@media (max-width: 559px) {
+  body:has(> .modal-overlay),
+  body:has(> .lightbox-overlay) { overflow: hidden; }
 }
 
 .modal-header h2 {
@@ -814,6 +848,29 @@
   align-items: center;
   gap: var(--space-2);
   flex-wrap: wrap;
+}
+
+/* "by {name}" in a Board row: wraps to its own line as one piece
+   rather than breaking after "by"; a name too long for the row
+   ellipsizes instead of overflowing it. */
+.list-row-meta > .meta-nowrap {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* A badge in a meta row is a whole chip: it moves to the next line as
+   one piece if it doesn't fit, never breaks its own text across lines.
+   Without this, a multi-word chip (e.g. the Board's event group name)
+   could get shrunk by a fraction of a pixel — flex sizing + `gap`
+   rounding — and wrap inside the pill even with room to spare. A chip
+   longer than the whole row still ellipsizes via .badge-truncate's own
+   max-width: 100%, which caps the size flex-shrink: 0 protects. */
+.list-row-meta > .badge {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .list-row-points {
@@ -1461,3 +1518,40 @@
   opacity: 0.6;
   font-style: italic;
 }
+
+/* ---- NFC tap screen (nfc.js) ------------------------------------------ */
+.nfc-result {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: var(--space-2);
+  max-width: 420px;
+  margin: var(--space-8) auto 0;
+  padding: 0 var(--space-4);
+}
+.nfc-result-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  margin-bottom: var(--space-2);
+  color: var(--color-text-muted);
+  background: var(--color-surface-2, rgba(127, 127, 127, 0.12));
+}
+.nfc-result-icon .icon { width: 36px; height: 36px; }
+.nfc-result-success .nfc-result-icon { color: var(--color-success); background: var(--color-success-bg); }
+.nfc-result-warning .nfc-result-icon { color: var(--color-warning); background: var(--color-warning-bg); }
+.nfc-result-danger .nfc-result-icon { color: var(--color-danger); background: var(--color-danger-bg); }
+.nfc-result-title { font-size: var(--font-size-xl); margin: 0; overflow-wrap: anywhere; }
+.nfc-result-line { margin: 0; color: var(--color-text-muted); }
+.nfc-result-success .nfc-result-line:first-of-type {
+  color: var(--color-success);
+  font-weight: 600;
+}
+.nfc-result-actions { width: 100%; margin-top: var(--space-5); }
+
+/* Task editor's tag list: the tag URL is long and unbroken. */
+.nfc-tag-url { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }

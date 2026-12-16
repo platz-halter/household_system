@@ -2,9 +2,13 @@ import { getToken, clearToken, getAuthSource, tryRefreshAuthentikToken } from ".
 import { showToast } from "./toast.js";
 
 class ApiError extends Error {
-  constructor(message, status) {
+  // `detail` is the backend's raw `detail` field — normally a string
+  // (already in `message`), but a few routes (POST /nfc/{code}/complete)
+  // send a structured object the caller branches on instead.
+  constructor(message, status, detail = null) {
     super(message);
     this.status = status;
+    this.detail = detail;
   }
 }
 
@@ -75,7 +79,7 @@ async function request(url, options = {}) {
         showToast(typeof message === "string" ? message : "Request failed", "danger");
       }
     }
-    throw new ApiError(typeof message === "string" ? message : "Request failed", resp.status);
+    throw new ApiError(typeof message === "string" ? message : "Request failed", resp.status, data && data.detail);
   }
 
   return data;

@@ -45,6 +45,11 @@ from household_service.schemas import (
     HouseholdUserOut,
     HouseholdUserUpdate,
     LeaderboardEntry,
+    NfcCompleteRequest,
+    NfcCompletionOut,
+    NfcTagIn,
+    NfcTagOut,
+    NfcTagTaskOut,
     NotificationOut,
     NudgeResult,
     PointsEntryOut,
@@ -1184,25 +1189,154 @@ async def points_recent(
 async def delete_points_entry(
     entry_id: int,
     db: AsyncSession = Depends(get_db),
-    _user: CurrentUser = Depends(can_admin),
+    user: CurrentUser = Depends(can_write),
 ):
     entry = await crud.get_points_entry(db, entry_id)
     if entry is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Points entry not found"
         )
-    # Scoped to a direct task completion only — a todo completion's
-    # PointsEntry also implies a completed Board item (status/completed_
-    # at/completed_by_id on the TodoItem itself), and reverting that
-    # consistently is a separate, bigger feature this doesn't attempt;
-    # removing just the points here would leave the todo stuck showing
-    # completed with no matching ledger entry.
+    # An admin can remove anyone's completion; any other writable user
+    # only their own (undoing a mistaken tap on Home is a self-service
+    # fix, not something that should need an admin). Removing someone
+    # ELSE's points stays admin-only — that's a fairness decision.
+    if user.role != "admin":
+        me = await _self(db, user)
+        if entry.household_user_id != me.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only remove your own completions",
+            )
+    # A todo completion can be undone too (crud.delete_points_entry puts
+    # the Board item back to open), but only by whoever completed it —
+    # this exists for the NFC tap screen's own Undo, a self-service fix
+    # for a mistaken tap; there's no admin "un-complete someone else's
+    # Board item" feature behind it.
     if entry.source != PointsSource.task:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Only a direct task completion can be removed this way, not a todo completion",
-        )
+        me = await _self(db, user)
+        if entry.household_user_id != me.id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Only your own todo completion can be undone",
+            )
     await crud.delete_points_entry(db, entry)
+
+
+# ---- NFC tags ------------------------------------------------------------
+# A tag stores only `{origin}/nfc/{code}`; the frontend's /nfc/<code> page
+# resolves it (GET) and then completes it (POST). Completion is a POST on
+# purpose — a link preview or prefetch of the URL must never log anything.
+
+
+async def _task_or_404(db: AsyncSession, task_id: int):
+    task = await crud.get_task(db, task_id)
+    if task is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Task not found"
+        )
+    return task
+
+
+async def _nfc_tag_or_404(db: AsyncSession, code: str):
+    tag = await crud.get_nfc_tag_by_code(db, code)
+    if tag is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Unknown NFC tag"
+        )
+    return tag
+
+
+@app.get("/tasks/{task_id}/nfc-tags", response_model=list[NfcTagOut])
+async def list_nfc_tags(
+    task_id: int,
+    db: AsyncSession = Depends(get_db),
+    _user: CurrentUser = Depends(can_admin),
+):
+    await _task_or_404(db, task_id)
+    return await crud.list_nfc_tags(db, task_id)
+
+
+@app.post(
+    "/tasks/{task_id}/nfc-tags",
+    response_model=NfcTagOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_nfc_tag(
+    task_id: int,
+    body: NfcTagIn | None = None,
+    db: AsyncSession = Depends(get_db),
+    _user: CurrentUser = Depends(can_admin),
+):
+    task = await _task_or_404(db, task_id)
+    label = ((body.label or "").strip() or None) if body else None
+    return await crud.create_nfc_tag(db, task, label)
+
+
+@app.delete("/nfc-tags/{tag_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_nfc_tag(
+    tag_id: int,
+    db: AsyncSession = Depends(get_db),
+    _user: CurrentUser = Depends(can_admin),
+):
+    tag = await crud.get_nfc_tag(db, tag_id)
+    if tag is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="NFC tag not found"
+        )
+    await crud.delete_nfc_tag(db, tag)
+
+
+@app.get("/nfc/{code}", response_model=NfcTagTaskOut)
+async def resolve_nfc_tag(
+    code: str,
+    db: AsyncSession = Depends(get_db),
+    _user: CurrentUser = Depends(can_read),
+):
+    tag = await _nfc_tag_or_404(db, code)
+    return NfcTagTaskOut(
+        task_id=tag.task.id,
+        task_name=tag.task.name,
+        points=tag.task.points,
+        active=tag.task.active,
+    )
+
+
+@app.post("/nfc/{code}/complete", response_model=NfcCompletionOut)
+async def complete_via_nfc(
+    code: str,
+    body: NfcCompleteRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(can_write),
+):
+    tag = await _nfc_tag_or_404(db, code)
+    me = await _self(db, user)
+    try:
+        result = await crud.complete_via_nfc(
+            db,
+            tag,
+            me,
+            force=body.force if body else False,
+            force_daily_cap=body.force_daily_cap if body else False,
+        )
+    except crud.NfcCompletionError as exc:
+        await db.rollback()
+        # A structured detail (not a plain string) so the tap screen can
+        # offer the right override; api.js falls back to a generic toast
+        # for a non-string detail, and the tap screen calls it silently.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": exc.code,
+                "message": str(exc),
+                "done_today": exc.done_today,
+                "held_by": exc.held_by,
+            },
+        ) from exc
+    return NfcCompletionOut(
+        kind=result.kind,
+        duplicate=result.duplicate,
+        entry=PointsEntryOut.from_model(result.entry),
+    )
 
 
 @app.get("/points/activity", response_model=list[ActivityDay])
